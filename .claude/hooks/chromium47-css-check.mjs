@@ -51,7 +51,7 @@ function splitSelectors(selector) {
     } else current += char;
   }
   if (current.trim()) parts.push(current.trim().replace(/\s+/g, " "));
-  return parts;
+  return parts.map((part) => (part === ":root" ? "html" : part));
 }
 
 // Minimal CSS walker: rules with their selectors, declarations, line numbers
@@ -114,13 +114,16 @@ function checkCss(source, isAdded) {
   const allSelectors = new Set(rules.flatMap((rule) => rule.selectors));
 
   const hasLegacyFallback = (rule, declaration) => {
+    // A shorthand covers its longhands: "border" is a fallback for "border-color".
     const legacy = (candidate) =>
-      candidate.property === declaration.property && !modernValue.test(candidate.value) && !(candidate.property === "display" && /\bgrid\b/.test(candidate.value));
+      (candidate.property === declaration.property || declaration.property.startsWith(`${candidate.property}-`)) &&
+      !modernValue.test(candidate.value) &&
+      !(candidate.property === "display" && /\bgrid\b/.test(candidate.value));
     const own = rule.declarations;
     if (own.slice(0, own.indexOf(declaration)).some(legacy)) return true;
-    const ruleIndex = rules.indexOf(rule);
-    return rules.slice(0, ruleIndex).some(
-      (earlier) => !earlier.supports && earlier.selectors.some((selector) => rule.selectors.includes(selector)) && earlier.declarations.some(legacy),
+    // The legacy section may come before or after the refreshed rules.
+    return rules.some(
+      (other) => other !== rule && !other.supports && other.selectors.some((selector) => rule.selectors.includes(selector)) && other.declarations.some(legacy),
     );
   };
 
@@ -137,7 +140,8 @@ function checkCss(source, isAdded) {
         }
       }
     }
-    if (rule.supports) continue;
+    // Inside @supports, or a rule Chromium 47 drops whole: its declarations never apply there.
+    if (rule.supports || modernSelectors.length === rule.selectors.length) continue;
     for (const declaration of rule.declarations) {
       const { property, value, line } = declaration;
       // Custom property definitions and grid-* placement are harmless no-ops on Chromium 47.
