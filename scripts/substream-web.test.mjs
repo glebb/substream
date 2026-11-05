@@ -136,6 +136,17 @@ describe("deployment contract", () => {
     }
   });
 
+  it("starts without DNS by resolving remote upstreams at request time", async () => {
+    const configuration = await fs.readFile(new URL("../deploy/substream-web/nginx.conf", import.meta.url), "utf8");
+    const literalHosts = [...configuration.matchAll(/^\s*proxy_pass\s+https?:\/\/([^:/;]+)/gm)].map((match) => match[1]);
+    expect(literalHosts.filter((host) => host !== "127.0.0.1")).toEqual([]);
+    const guideRoutes = configuration.match(/location = \/public\/nordic-epg \{[\s\S]*?\n {4}\}/g) ?? [];
+    for (const route of guideRoutes) {
+      expect(route).toContain("resolver 127.0.0.53;");
+      expect(route).toContain("proxy_pass $substream_public_epg_url;");
+    }
+  });
+
   it("runs the standalone service as a dedicated loopback-only unit with durable state", async () => {
     const unit = await fs.readFile(new URL("../deploy/substream-access/substream-access.service", import.meta.url), "utf8");
     const operations = await fs.readFile(new URL("../deploy/substream-access/README.md", import.meta.url), "utf8");

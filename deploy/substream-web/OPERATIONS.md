@@ -40,6 +40,11 @@ Nginx after installing a configuration change. The template declares its own
 guide response should show `Content-Type: application/gzip` and
 `Content-Security-Policy: sandbox; default-src 'none'`.
 
+Keep remote upstreams in a variable, with a `resolver` beside them. Nginx
+resolves a literal `proxy_pass` hostname at startup, so a DNS failure during a
+restart would stop every site on the host. The guide route uses the host's
+`systemd-resolved` stub at `127.0.0.53`; change it if the host has no stub.
+
 ## Deployment and rollback
 
 Follow the [access service guide](../substream-access/README.md) and
