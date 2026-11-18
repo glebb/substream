@@ -1,0 +1,16 @@
+[Unit]
+Description=Repair lost WireGuard egress for the subtitle relay
+After=live-subtitle-relay-egress.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/live-subtitle-relay/relay-egress-watchdog.py repair
+TimeoutStartSec=120
+UMask=0077
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

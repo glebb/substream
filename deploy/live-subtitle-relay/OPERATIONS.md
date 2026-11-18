@@ -35,6 +35,21 @@ If using a relay egress unit, stop/start services in the order required by its
 dependencies. Keep private config/device records when changing endpoints or
 disabling the VPN. Revalidate playback after routing changes.
 
+A live handshake does not prove the relay uses the tunnel. A
+`systemd-networkd` restart, for example during an unattended upgrade, removes
+policy rules it does not own: the relay-only lookup and the direct-egress
+block both disappear while the interface and `/healthz` stay green, and the
+relay then reaches the provider directly. Install
+`networkd-keep-relay-rules.conf` as a networkd drop-in so those rules survive
+the restart; it takes effect the next time networkd starts. As a backstop for
+any other loss, install `relay-egress-watchdog.py` with its service and timer to check the interface,
+table routes, both rules per address family and handshake age every 10
+minutes. It restarts the egress unit and starts the relay when one is missing,
+and leaves a deliberately stopped egress unit alone. Run it with `check` for a
+report that changes nothing. It does not detect an expired VPN subscription or
+provider rejection, and where the rules are lost despite the drop-in, direct
+egress is possible until its next run.
+
 ## Upgrade and rollback
 
 Stage only allowlisted source, runtime dependencies and diagnostic scripts.
