@@ -48,4 +48,24 @@ describe("Tizen title-list focus scrolling", () => {
     expect(body.scrollTop).toBe(23);
     expect(viewport.scrollTop).toBe(73);
   });
+
+  it("returns a first-row title to the top so content above the grid stays whole", () => {
+    vi.stubGlobal("window", { pageXOffset: 0, pageYOffset: 0, scrollTo() {} });
+    vi.stubGlobal("document", { activeElement: null, documentElement: { scrollTop: 0, scrollLeft: 0 } });
+    const viewport = {
+      parentElement: null, scrollTop: 40, scrollLeft: 0, clientTop: 1, clientHeight: 400,
+      getBoundingClientRect: () => ({ top: 100 }),
+    } as unknown as HTMLElement;
+    const first = { getBoundingClientRect: () => ({ top: 115, bottom: 360 }) };
+    const grid = { firstElementChild: first };
+    const second = {
+      parentElement: grid,
+      focus() {},
+      getBoundingClientRect: () => ({ top: 115.5, bottom: 360 }),
+    } as unknown as HTMLElement;
+
+    focusTitleListItem(second, viewport);
+
+    expect(viewport.scrollTop).toBe(0);
+  });
 });

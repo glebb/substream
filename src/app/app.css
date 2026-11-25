@@ -877,3 +877,5 @@ button:disabled { cursor: default; opacity: .45; }
   .tv-profile .tv-ui .details-layout > .details-poster-column > .details-poster { min-height: 384px; }
   .tv-profile .tmdb-attribution { font-size: 15px; }
 }
+/* .remote-key-hint resets margins; keep the list hint off the list border. */
+.tv-ui .remote-key-hint.tv-title-list-hint { margin: 0 0 14px; }

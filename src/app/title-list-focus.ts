@@ -31,6 +31,13 @@ export function focusTitleListItem(element: HTMLElement | null, viewport: HTMLEl
 
   const viewportRect = viewport.getBoundingClientRect();
   const itemRect = element.getBoundingClientRect();
+  // The first row returns to the very top so the list status above it is
+  // never left half-scrolled under the viewport edge.
+  const firstSibling = element.parentElement?.firstElementChild;
+  if (firstSibling && Math.abs(firstSibling.getBoundingClientRect().top - itemRect.top) < 2) {
+    viewport.scrollTop = 0;
+    return;
+  }
   viewport.scrollTop += titleListScrollDelta(
     viewportRect.top + viewport.clientTop,
     viewport.clientHeight,
