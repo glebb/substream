@@ -844,3 +844,36 @@ button:disabled { cursor: default; opacity: .45; }
 .player-screen.is-touch.is-fullscreen .subtitle-panel-content { flex: 1; min-height: 0; overflow-y: auto; }
 .subtitle-panel-heading > div { display: flex; flex-shrink: 0; }
 .subtitle-panel-heading > div > button { margin-left: 8px; }
+
+/*
+ * TV viewing distance. On 1080p-class TV viewports (Tizen, webOS) the root
+ * size scales every rem-based size, and the px-based TV rules above get
+ * matching larger values. Android TV WebViews report a ~960px CSS viewport at
+ * 2x density, so their text is already physically large and stays as is.
+ * Static values only: this must hold on the Chromium 47 baseline.
+ */
+@media (min-width: 1280px) {
+  html.tv-profile { font-size: 22px; }
+  html.tv-profile .screen.tv-ui { max-width: none; width: 100%; }
+  .tv-profile .home-brand strong { font-size: 56px; }
+  .tv-profile .tv-ui .app-header h1 { font-size: 38px; }
+  .tv-profile .tv-ui .collection-heading h2 { font-size: 34px; }
+  .tv-profile .tv-ui .group-grid .tile { min-height: 112px; }
+  .tv-profile .tv-ui .group-grid .tile strong { font-size: 27px; }
+  .tv-profile .tv-ui .title-grid .tile strong { font-size: 25px; }
+  .tv-profile .tv-ui .group-grid .tile span, .tv-profile .tv-ui .title-grid .tile span { font-size: 20px; }
+  .tv-profile .tv-ui .title-grid .tile .tile-meta { font-size: 19px; }
+  .tv-profile .tv-fixed-list-screen .live-row strong { font-size: 27px; }
+  /* Browse posters: roughly 2:3 and half again as large as before. */
+  .tv-profile .title-card { min-height: 244px; }
+  .tv-profile .continue-grid .title-card { min-height: 244px; }
+  .tv-profile .browse-artwork { flex: 0 0 144px; height: 212px; margin-right: 20px; width: 144px; }
+  .tv-profile .browse-artwork-placeholder { font-size: 44px; }
+  .tv-profile .tile-copy strong { max-height: 4.05em; }
+  .tv-profile .tile-copy > span { margin-top: 10px; }
+  /* Title details: larger poster and type within the same one-screen layout. */
+  .tv-profile .tv-ui .details-copy h2 { font-size: 44px; }
+  .tv-profile .tv-ui .details-poster-column { flex-basis: 260px; max-width: 260px; }
+  .tv-profile .tv-ui .details-layout > .details-poster-column > .details-poster { min-height: 384px; }
+  .tv-profile .tmdb-attribution { font-size: 15px; }
+}
