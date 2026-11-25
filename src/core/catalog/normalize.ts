@@ -46,6 +46,47 @@ export function normalizeTitle(value: string): NormalizedTitle {
   };
 }
 
+const LANGUAGE_NAMES = "english|french|german|spanish|italian|portuguese|brazilian|arabic|turkish|dutch|flemish|polish|russian|ukrainian|hindi|tamil|telugu|swedish|finnish|danish|norwegian|icelandic|japanese|korean|chinese|mandarin|cantonese|greek|hebrew|persian|farsi|urdu|thai|vietnamese|indonesian|romanian|hungarian|czech|albanian|serbian|croatian|bosnian|bulgarian|latino|castellano|multi";
+// Provider audio/edition labels that are not part of the TMDb title, e.g.
+// `(FR)`, `(French Audio)`, `[Multi-Audio]`, `(Extended Cut)`.
+const RELEASE_TAG = new RegExp("^(?:[A-Z]{2,3}|(?:" + LANGUAGE_NAMES + ")(?:[\\s-]+(?:audio|dub(?:bed)?|subs?|subbed|subtitles?|version|lang(?:uage)?))?|dub(?:bed)?|subs?|subbed|vostfr|vf|vo|extended(?:\\s+(?:cut|edition))?|uncut|unrated|director'?s\\s+cut|theatrical(?:\\s+cut)?|remastered|imax|4k|uhd|hdr|hd|1080p|720p)$", "i");
+const TRAILING_BRACKET = /\s*[([]\s*([^()[\]]*?)\s*[)\]]\s*$/;
+const YEAR_TOKEN = /^(?:19\d{2}|20[0-3]\d)$/;
+const APOSTROPHES = /['’`´]/g;
+
+export interface MetadataQuery { query: string; year: number | null }
+
+/**
+ * Builds the title used for TMDb lookups. Unlike `normalizeTitle().searchTitle`
+ * (which also feeds catalogue search), it drops provider audio/edition tags,
+ * apostrophes and dotted release-name separators so the query resembles the
+ * canonical title.
+ */
+export function metadataQuery(value: string): MetadataQuery {
+  let source = value.trim();
+  let dottedYear: number | null = null;
+  const dots = (source.match(/\./g) ?? []).length;
+  const spaces = (source.match(/\s/g) ?? []).length;
+  if (dots >= 2 && dots > spaces) {
+    // Release-style names such as `Le.Pont.2024` or `Some.Movie.2019.1080p`.
+    const words = source.replace(/\.(?=\S)/g, " ").split(/\s+/);
+    for (let index = words.length - 1; index > 0; index -= 1) {
+      if (YEAR_TOKEN.test(words[index]!)) { dottedYear = Number(words[index]); source = words.slice(0, index).join(" "); break; }
+    }
+    if (dottedYear === null) source = words.join(" ");
+  }
+  // Peel a trailing `- 2021` / `(2021)` first so tags before it are reachable.
+  const leading = normalizeTitle(source);
+  source = leading.title;
+  for (let match = source.match(TRAILING_BRACKET); match?.index !== undefined && match.index > 0; match = source.match(TRAILING_BRACKET)) {
+    const tag = match[1] ?? "";
+    if (!RELEASE_TAG.test(tag)) break;
+    source = source.slice(0, match.index);
+  }
+  const normalized = normalizeTitle(source.replace(APOSTROPHES, ""));
+  return { query: normalized.searchTitle, year: leading.year ?? normalized.year ?? dottedYear };
+}
+
 export function searchTerms(value: string): string[] {
   return [...new Set(value.split(" ").filter((term) => term.length >= 2))];
 }

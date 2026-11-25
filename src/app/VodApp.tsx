@@ -2,7 +2,7 @@ import { PlaybackSeekControls } from "./PlaybackSeekControls.tsx";
 import { StreamInfoOverlay } from "./StreamInfoOverlay.tsx";
 import { requestPlayerFullscreen, exitBrowserFullscreen, releasePlayerOrientation } from "../platform/browser/fullscreen.ts";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type FocusEvent, type FormEvent, type SetStateAction } from "react";
-import { importM3uChunks, normalizeTitle, type VodCatalogItem } from "../core/catalog/index.ts";
+import { importM3uChunks, metadataQuery, normalizeTitle, type VodCatalogItem } from "../core/catalog/index.ts";
 import { DEFAULT_MAX_WHOLE_RESPONSE_BYTES, responseTextChunks, validateWholeResponseFallback, WholeResponseFallbackError } from "../platform/browser/fetch-chunks.ts";
 
 import { isBackKey, isRedKey, normalizedRemoteKey } from "../contracts/input.ts";
@@ -146,11 +146,16 @@ function BrowseArtwork({ title, image }: { title: string; image: string | null |
   </span>;
 }
 
+function tmdbLookup(title: Pick<BrowseArtworkTarget, "title" | "searchTitle" | "year">): { query: string; year: number | null } {
+  const metadata = metadataQuery(title.title);
+  return { query: metadata.query || title.searchTitle || title.title, year: title.year ?? metadata.year };
+}
+
 function artworkLookupKey(title: Pick<BrowseArtworkTarget, "title" | "searchTitle" | "year" | "contentType">): string | null {
   if (title.contentType === "other") return null;
-  const normalized = normalizeTitle(title.title);
-  const query = normalized.searchTitle || title.searchTitle || title.title;
-  return `${title.contentType === "series" ? "tv" : "movie"}:${query.toLocaleLowerCase()}:${title.year ?? ""}`;
+  const { query, year } = tmdbLookup(title);
+  // Versioned so lookups cached as "no poster" by the older, stricter matcher are retried.
+  return `v2:${title.contentType === "series" ? "tv" : "movie"}:${query.toLocaleLowerCase()}:${year ?? ""}`;
 }
 
 export type VodAppProps = { onMainMenu(): void; onPlaylistSetup(): void; settingsOnOpen?: boolean; localSource?: LocalMediaSource | null; onChooseLocalFile?(): void; browserCompanions: BrowserCompanionConnection[]; setBrowserCompanions: Dispatch<SetStateAction<BrowserCompanionConnection[]>>; selectedTvDeviceId: string; setSelectedTvDeviceId: Dispatch<SetStateAction<string>> };
@@ -458,14 +463,13 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     const load = async (item: BrowseArtworkTarget) => {
       if (item.contentType === "other") return null;
       const mediaType = item.contentType === "series" ? "tv" : "movie";
-      const normalized = normalizeTitle(item.title);
-      const query = normalized.searchTitle || item.searchTitle || item.title;
+      const { query, year } = tmdbLookup(item);
       const key = artworkLookupKey(item);
       if (!key) return null;
       let posterUrl = artworkCache.get(key);
       if (posterUrl === undefined) {
         try {
-          const resolved = await client.resolve(query, mediaType, item.year);
+          const resolved = await client.resolve(query, mediaType, year);
           posterUrl = resolved.kind === "match" ? resolved.candidate.posterUrl : null;
         } catch { posterUrl = null; }
         artworkCache.set(key, posterUrl);
@@ -893,8 +897,8 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
       const client = new TmdbClient(credentials, (url, init) => runtime.transport.fetch(url, init), import.meta.env.DEV ? "/tmdb-api" : undefined);
       const mediaType = title.contentType === "series" ? "tv" : "movie";
       try {
-      const normalized = normalizeTitle(title.title);
-      const resolved = await client.resolve(origin?.kind === "local" ? (localDetailsSearchTitle || title.searchTitle || title.title) : normalized.searchTitle || title.searchTitle || title.title, mediaType, title.year);
+      const lookup = tmdbLookup(title);
+      const resolved = await client.resolve(origin?.kind === "local" ? (localDetailsSearchTitle || title.searchTitle || title.title) : lookup.query, mediaType, origin?.kind === "local" ? title.year : lookup.year);
       if (resolved.kind !== "match") {
         if (request === detailsRequestRef.current) setDetailsMetadataStatus(resolved.kind === "ambiguous"
           ? "Multiple metadata matches found. Artwork and synopsis are unavailable."

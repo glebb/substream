@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TmdbClient } from "./client.ts";
+import { chooseTmdbCandidate, TmdbClient, type TmdbCandidate } from "./client.ts";
 
 const response = (body: unknown, ok = true, status = 200) => ({ ok, status, json: async () => body });
 describe("TmdbClient", () => {
@@ -50,5 +50,57 @@ describe("TmdbClient", () => {
         aggregate_credits: { cast: [{ name: "Actor A", roles: [{ character: "Character A" }] }], crew: null } });
     });
     expect(await client.getMetadata(8, "tv")).toMatchObject({ cast: [{ name: "Actor A", character: "Character A" }], creators: ["Creator A"], networks: ["Network A"], seasonCount: 3, episodeCount: 24, status: "Ended", countries: [], directors: [], writers: [] });
+  });
+  it("accepts an exact original-title match when the localized title differs", async () => {
+    const client = new TmdbClient({ apiKey: "synthetic" }, async () => response({ results: [{ id: 5, title: "Käännetty nimi", original_title: "Example Original", release_date: "2020-03-01", vote_count: 12 }] }));
+    const result = await client.resolve("example original", "movie");
+    expect(result).toMatchObject({ kind: "match", candidate: { id: 5 } });
+  });
+  it("matches titles regardless of apostrophe spacing", async () => {
+    const client = new TmdbClient({ apiKey: "synthetic" }, async () => response({ results: [{ id: 6, title: "The Example's Story", release_date: "2017-01-01" }, { id: 7, title: "The Example's Story: Extras", release_date: "2013-01-01" }] }));
+    expect(await client.resolve("the example s story", "movie")).toMatchObject({ kind: "match", candidate: { id: 6 } });
+    expect(await client.resolve("the examples story", "movie")).toMatchObject({ kind: "match", candidate: { id: 6 } });
+  });
+  it("retries a movie search without the TMDb year filter and tolerates a one-year difference", async () => {
+    const years: Array<string | null> = [];
+    const client = new TmdbClient({ apiKey: "synthetic" }, async (url) => {
+      const year = new URL(url).searchParams.get("year"); years.push(year);
+      return response({ results: year ? [] : [{ id: 8, title: "Example Festival Film", release_date: "2023-09-01" }, { id: 9, title: "Example Festival Film", release_date: "1980-01-01" }] });
+    });
+    expect(await client.resolve("example festival film", "movie", 2024)).toMatchObject({ kind: "match", candidate: { id: 8 } });
+    // The exact Finnish title makes the English retry unnecessary.
+    expect(years).toEqual(["2024", "2024", null]);
+  });
+  it("does not treat an empty normalized query as an exact match", async () => {
+    const client = new TmdbClient({ apiKey: "synthetic" }, async () => response({ results: [{ id: 10, title: "!!!" }] }));
+    expect((await client.resolve("???", "movie")).kind).toBe("ambiguous");
+  });
+});
+
+const candidate = (id: number, title: string, score: number, year: number | null, votes: number): TmdbCandidate => ({ id, mediaType: "movie", title, originalTitle: title, year, posterUrl: null, score, votes });
+describe("chooseTmdbCandidate", () => {
+  it("prefers the exact year and then the most-voted same-title film", () => {
+    const result = chooseTmdbCandidate("example", [candidate(1, "Example", 1, 2019, 5), candidate(2, "Example", 1, 2019, 300), candidate(3, "Example", 1, 2018, 9000)], 2019);
+    expect(result).toMatchObject({ kind: "match", candidate: { id: 2 } });
+  });
+  it("prefers an exact title over a more popular partial title", () => {
+    const result = chooseTmdbCandidate("example", [candidate(1, "Example Two", 0.8, 2019, 9000), candidate(2, "Example", 1, 2019, 3)], 2019);
+    expect(result).toMatchObject({ kind: "match", candidate: { id: 2 } });
+  });
+  it("stays ambiguous for same-year exact titles with tied votes", () => {
+    expect(chooseTmdbCandidate("example", [candidate(1, "Example", 1, 2024, 0), candidate(2, "Example", 1, 2024, 0)], 2024).kind).toBe("ambiguous");
+  });
+  it("without a year, picks a same-title film only when it clearly dominates", () => {
+    expect(chooseTmdbCandidate("example", [candidate(1, "Example", 1, 1990, 40), candidate(2, "Example", 1, 2019, 2500)])).toMatchObject({ kind: "match", candidate: { id: 2 } });
+    expect(chooseTmdbCandidate("example", [candidate(1, "Example", 1, 2015, 900), candidate(2, "Example", 1, 2018, 2000)]).kind).toBe("ambiguous");
+    expect(chooseTmdbCandidate("example", [candidate(1, "Example", 1, 2015, 0), candidate(2, "Example", 1, 2018, 10)]).kind).toBe("ambiguous");
+  });
+  it("accepts TMDb's only result for a multi-word translated title, but not for one word", () => {
+    expect(chooseTmdbCandidate("den lilla exempel", [candidate(1, "The Little Example", 0, 2000, 100)])).toMatchObject({ kind: "match", candidate: { id: 1 } });
+    expect(chooseTmdbCandidate("exempel", [candidate(1, "The Little Example", 0, 2000, 100)]).kind).toBe("ambiguous");
+    expect(chooseTmdbCandidate("den lilla exempel", [candidate(1, "The Little Example", 0, 2000, 100), candidate(2, "Another Example", 0, 2001, 5)]).kind).toBe("ambiguous");
+  });
+  it("rejects candidates more than one year away from the hint", () => {
+    expect(chooseTmdbCandidate("example", [candidate(1, "Example", 1, 2020, 100)], 2024)).toEqual({ kind: "none" });
   });
 });

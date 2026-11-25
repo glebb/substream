@@ -30,7 +30,7 @@ export type TmdbMetadata = {
   backdropUrl: string | null;
   language: string;
 };
-export type TmdbCandidate = { id: number; mediaType: TmdbMediaType; title: string; originalTitle: string; year: number | null; posterUrl: string | null; score: number };
+export type TmdbCandidate = { id: number; mediaType: TmdbMediaType; title: string; originalTitle: string; year: number | null; posterUrl: string | null; score: number; votes: number };
 export type HttpResponse = { ok: boolean; status: number; json(): Promise<unknown> };
 export type HttpRequest = (url: string, init: RequestInit) => Promise<HttpResponse>;
 
@@ -51,15 +51,57 @@ const records = (value: unknown): Raw[] => Array.isArray(value)
 const names = (value: unknown): string[] => [...new Set(records(value).map((entry) => text(entry.name)).filter(Boolean))];
 const positiveCount = (value: unknown): number | null => { const count = number(value); return count !== null && Number.isInteger(count) && count > 0 ? count : null; };
 
-function normalize(value: string): string { return value.toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim(); }
+export function normalizeTmdbTitle(value: string): string {
+  return value.toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/['’`´]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+const normalize = normalizeTmdbTitle;
+/** Spacing-insensitive form, so `magician s`, `magicians` and `Magician's` compare equal. */
+const compact = (value: string): string => normalize(value).replace(/ /g, "");
 function candidateFrom(item: Raw, mediaType: TmdbMediaType, query: string): TmdbCandidate | null {
   const id = number(item.id); const title = titleOf(item); if (!id || !title) return null;
-  const normalizedQuery = normalize(query); const normalizedTitle = normalize(title); const original = normalize(originalTitleOf(item));
-  // Prefer the localized display title. An original-title match alone is
-  // deliberately below the auto-attach threshold: TMDb can pair a translated
-  // title with an unrelated result for short/common queries.
-  const score = normalizedTitle === normalizedQuery ? 1 : original === normalizedQuery ? 0.9 : normalizedTitle.startsWith(normalizedQuery) ? 0.8 : normalizedTitle.includes(normalizedQuery) ? 0.6 : 0;
-  return { id, mediaType, title, originalTitle: originalTitleOf(item), year: year(item.release_date ?? item.first_air_date), posterUrl: image(item.poster_path), score };
+  const normalizedQuery = normalize(query); const normalizedTitle = normalize(title);
+  const compactQuery = compact(query);
+  // Exact display-title and original-title matches are both confident; the
+  // display title ranks slightly higher. Partial matches never auto-attach.
+  const score = !normalizedQuery ? 0 : compact(title) === compactQuery ? 1 : compact(originalTitleOf(item)) === compactQuery ? 0.95 : normalizedTitle.startsWith(normalizedQuery) ? 0.8 : normalizedTitle.includes(normalizedQuery) ? 0.6 : 0;
+  return { id, mediaType, title, originalTitle: originalTitleOf(item), year: year(item.release_date ?? item.first_air_date), posterUrl: image(item.poster_path), score, votes: number(item.vote_count) ?? 0 };
+}
+
+/** Exact display or original title match. */
+const EXACT_SCORE = 0.95;
+/** Provider years are often the local release year rather than TMDb's primary release year. */
+const YEAR_TOLERANCE = 1;
+/** Without a year, a same-title candidate must clearly be the well-known one. */
+const DOMINANT_VOTE_RATIO = 3;
+const DOMINANT_MIN_VOTES = 20;
+export type TmdbResolution = { kind: "match"; candidate: TmdbCandidate } | { kind: "ambiguous"; candidates: TmdbCandidate[] } | { kind: "none" };
+
+const byVotes = (a: TmdbCandidate, b: TmdbCandidate) => b.votes - a.votes || a.id - b.id;
+
+/**
+ * Picks a candidate when the evidence is strong enough to show its artwork:
+ * 1. one exact title match (exact year preferred over a ±1 year match);
+ * 2. several exact matches with a year hint: the most-voted one (a vote tie stays ambiguous);
+ * 3. several exact matches without a year: the most-voted one if it clearly dominates;
+ * 4. no exact match, but TMDb returned a single result for a multi-word query
+ *    (TMDb also searches translated/alternative titles, e.g. a Swedish title for an English film).
+ */
+export function chooseTmdbCandidate(query: string, candidates: TmdbCandidate[], yearHint?: number | null): TmdbResolution {
+  const pool = candidates.filter((item) => !yearHint || item.year === null || Math.abs(item.year - yearHint) <= YEAR_TOLERANCE);
+  if (!pool.length) return { kind: "none" };
+  const sorted = [...pool].sort((a, b) => b.score - a.score || byVotes(a, b));
+  const exact = sorted.filter((item) => item.score >= EXACT_SCORE);
+  if (exact.length) {
+    const sameYear = yearHint ? exact.filter((item) => item.year === yearHint) : [];
+    const preferred = (sameYear.length ? sameYear : exact).sort(byVotes);
+    const best = preferred[0]!; const second = preferred[1];
+    if (!second || (yearHint && best.votes > second.votes)) return { kind: "match", candidate: best };
+    if (best.votes >= DOMINANT_MIN_VOTES && best.votes >= second.votes * DOMINANT_VOTE_RATIO) return { kind: "match", candidate: best };
+  } else if (sorted.length === 1 && normalize(query).split(" ").length >= 2) {
+    return { kind: "match", candidate: sorted[0]! };
+  }
+  return { kind: "ambiguous", candidates: sorted.slice(0, 8) };
 }
 
 export class TmdbClient {
@@ -87,8 +129,8 @@ export class TmdbClient {
     const finnish = await this.searchLanguage(query, mediaType, "fi-FI", yearHint);
     // TMDb may return an unrelated localized title (especially for short/common
     // queries). Ask English only when Finnish produced no confident title match.
-    const normalizedQuery = normalize(query);
-    const hasExact = finnish.some((candidate) => normalize(candidate.title) === normalizedQuery);
+    const compactQuery = compact(query);
+    const hasExact = finnish.some((candidate) => compact(candidate.title) === compactQuery);
     const english = hasExact ? [] : await this.searchLanguage(query, mediaType, "en-US", yearHint);
     const combined = [...finnish, ...english];
     const bestById = new Map<string, TmdbCandidate>();
@@ -123,12 +165,11 @@ export class TmdbClient {
       episodeCount: mediaType === "tv" ? positiveCount(item.number_of_episodes) : null,
       id, mediaType, title: titleOf(item), originalTitle: originalTitleOf(item), overview: text(item.overview), year: year(item.release_date ?? item.first_air_date), genres: rawGenres.flatMap((genre) => genre && typeof genre === "object" && text((genre as Raw).name) ? [text((genre as Raw).name)] : []), runtime: number(item.runtime) ?? (Array.isArray(item.episode_run_time) ? number(item.episode_run_time[0]) : null), rating: number(item.vote_average), posterUrl: image(item.poster_path), backdropUrl: image(item.backdrop_path), language: localizedOverview || localizedTitle ? "fi-FI" : "en-US" };
   }
-  async resolve(query: string, mediaType: TmdbMediaType, yearHint?: number | null): Promise<{ kind: "match"; candidate: TmdbCandidate } | { kind: "ambiguous"; candidates: TmdbCandidate[] } | { kind: "none" }> {
-    const candidates = (await this.search(query, mediaType, yearHint)).filter((item) => !yearHint || item.year === yearHint || item.year === null);
-    if (!candidates.length) return { kind: "none" };
-    const sorted = [...candidates].sort((a, b) => b.score - a.score);
-    const best = sorted[0]; const second = sorted[1];
-    if (best && best.score >= 0.96 && (!second || best.score > second.score)) return { kind: "match", candidate: best };
-    return { kind: "ambiguous", candidates: sorted.slice(0, 8) };
+  async resolve(query: string, mediaType: TmdbMediaType, yearHint?: number | null): Promise<TmdbResolution> {
+    const resolution = chooseTmdbCandidate(query, await this.search(query, mediaType, yearHint), yearHint);
+    // TMDb's movie `year` filter can miss titles whose release dates fall in a
+    // neighbouring year; retry once without it and rely on the ±1 year check.
+    if (resolution.kind !== "none" || mediaType !== "movie" || !yearHint) return resolution;
+    return chooseTmdbCandidate(query, await this.search(query, mediaType), yearHint);
   }
 }

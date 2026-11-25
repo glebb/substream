@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseM3u } from "../m3u/index.ts";
-import { buildVodCatalog, normalizeTitle, searchVodCatalog } from "./index.ts";
+import { buildVodCatalog, metadataQuery, normalizeTitle, searchVodCatalog } from "./index.ts";
 
 describe("normalizeTitle", () => {
   it("removes language prefixes, extracts a year, and normalizes accents for searching", () => {
@@ -45,6 +45,32 @@ describe("normalizeTitle", () => {
       searchTitle: "the example movie",
       year: 2024,
     });
+  });
+});
+
+describe("metadataQuery", () => {
+  it("drops provider audio and edition tags from metadata lookups", () => {
+    expect(metadataQuery("Example Film  (FR)")).toEqual({ query: "example film", year: null });
+    expect(metadataQuery("Example Film (French Audio)")).toEqual({ query: "example film", year: null });
+    expect(metadataQuery("Example Film [Multi-Audio] (Extended Cut) - 2021")).toEqual({ query: "example film", year: 2021 });
+    expect(metadataQuery("NC - Example Film (Arabic)")).toEqual({ query: "example film", year: null });
+  });
+  it("keeps parenthesized words that are part of the title", () => {
+    expect(metadataQuery("Example (Part Two)").query).toBe("example part two");
+    expect(metadataQuery("(Untitled) Example").query).toBe("untitled example");
+  });
+  it("joins apostrophes so possessives match canonical titles", () => {
+    expect(metadataQuery("The Example's Story").query).toBe("the examples story");
+  });
+  it("reads release-style dotted names and their year", () => {
+    expect(metadataQuery("Example.Bridge.2024")).toEqual({ query: "example bridge", year: 2024 });
+    expect(metadataQuery("Example.Film.2019.1080p.WEB")).toEqual({ query: "example film", year: 2019 });
+    expect(metadataQuery("I Dont.Feel.Like.An.Example")).toEqual({ query: "i dont feel like an example", year: null });
+    expect(metadataQuery("Example.Runner.2049")).toEqual({ query: "example runner 2049", year: null });
+    expect(metadataQuery("Example.Runner.2049.2017")).toEqual({ query: "example runner 2049", year: 2017 });
+  });
+  it("leaves acronyms with dots intact", () => {
+    expect(metadataQuery("Example Boy F.Y.T!").query).toBe("example boy f y t");
   });
 });
 
