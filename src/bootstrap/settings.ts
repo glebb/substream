@@ -11,6 +11,7 @@ import * as tmdb from "../platform/browser/tmdb-config.ts";
 import * as companion from "../platform/companion/client.ts";
 import * as relay from "../platform/live-relay/config.ts";
 import * as liveCountries from "../platform/browser/live-country-config.ts";
+import * as vodBuffering from "../platform/browser/vod-buffering-config.ts";
 import { loadUiLanguage, saveUiLanguage } from "../platform/web/ui-language-config.ts";
 
 /** Binds existing preference policies to the runtime's device-owned persistence. */
@@ -60,5 +61,7 @@ export function createDeviceSettings(preferences: PreferencesRepository) {
     loadLastLiveCountry: () => liveCountries.loadLastLiveCountry(storage),
     saveLastLiveCountry: (country: string) => liveCountries.saveLastLiveCountry(country, storage),
     clearLiveCountries: () => liveCountries.clearLiveCountries(storage),
+    loadBufferedVodStreaming: () => vodBuffering.loadBufferedVodStreaming(storage),
+    saveBufferedVodStreaming: (enabled: boolean) => vodBuffering.saveBufferedVodStreaming(enabled, storage),
   };
 }

@@ -162,7 +162,7 @@ export type VodAppProps = { onMainMenu(): void; onPlaylistSetup(): void; setting
 
 export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, localSource = null, onChooseLocalFile, browserCompanions, setBrowserCompanions, selectedTvDeviceId, setSelectedTvDeviceId }: VodAppProps) {
   const runtime = useRuntime();
-  const { companionDeviceLabel, companionServerUrl, saveCompanionDeviceLabel, saveCompanionServerUrl, clearSavedPlaylistUrl, loadPlaylistUrl, savePlaylistUrl, clearSavedOpenSubtitlesSettings, loadOpenSubtitlesApiKey, saveOpenSubtitlesApiKey, clearSubtitleTimingOffsets, loadSubtitleTimingOffset, saveSubtitleTimingOffset, clearSubtitlePreferences, loadSubtitlePreferences, saveLastSubtitleLanguage, saveSubtitleFontSize, saveSubtitleLanguagePreference, clearCatalogClearedMarker, markCatalogCleared, wasCatalogCleared, clearFavouriteGroups, hasSavedFavouriteGroupIds, loadFavouriteGroupIds, saveFavouriteGroupIds, setFavouriteGroup, clearPlaybackProgress, loadPlaybackHistory, removePlaybackProgress, savePlaybackProgress, clearSavedTmdbCredentials, loadTmdbCredentials, saveTmdbCredentials, clearLiveRelayConfig, loadLiveRelayConfig, saveLiveRelayConfig, clearLiveCountries } = useMemo(() => createDeviceSettings(runtime.preferences), [runtime.preferences]);
+  const { companionDeviceLabel, companionServerUrl, saveCompanionDeviceLabel, saveCompanionServerUrl, clearSavedPlaylistUrl, loadPlaylistUrl, savePlaylistUrl, clearSavedOpenSubtitlesSettings, loadOpenSubtitlesApiKey, saveOpenSubtitlesApiKey, clearSubtitleTimingOffsets, loadSubtitleTimingOffset, saveSubtitleTimingOffset, clearSubtitlePreferences, loadSubtitlePreferences, saveLastSubtitleLanguage, saveSubtitleFontSize, saveSubtitleLanguagePreference, clearCatalogClearedMarker, markCatalogCleared, wasCatalogCleared, clearFavouriteGroups, hasSavedFavouriteGroupIds, loadFavouriteGroupIds, saveFavouriteGroupIds, setFavouriteGroup, clearPlaybackProgress, loadPlaybackHistory, removePlaybackProgress, savePlaybackProgress, clearSavedTmdbCredentials, loadTmdbCredentials, saveTmdbCredentials, clearLiveRelayConfig, loadLiveRelayConfig, saveLiveRelayConfig, clearLiveCountries, loadBufferedVodStreaming, saveBufferedVodStreaming } = useMemo(() => createDeviceSettings(runtime.preferences), [runtime.preferences]);
   const companion = useCompanion();
   const { language, setLanguage } = useContext(LanguageContext);
   const catalogue = runtime.catalogue;
@@ -285,6 +285,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const [showSettings, setShowSettings] = useState(settingsOnOpen);
   const [settingsConfirmation, setSettingsConfirmation] = useState<SettingsConfirmation | null>(null);
   const [settingsStatus, setSettingsStatus] = useState("");
+  const [bufferedVodStreaming, setBufferedVodStreaming] = useState(() => loadBufferedVodStreaming());
   const [liveRelayConfig, setLiveRelayConfig] = useState<NormalizedLiveRelayConfig | null>(loadLiveRelayConfig);
   const [editingCompanionServer, setEditingCompanionServer] = useState(false);
   const [editingUiLanguage, setEditingUiLanguage] = useState(false);
@@ -2034,6 +2035,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           hasSubtitleKey,
           companionControlsVisible: isTvProfile && runtime.capabilities.supportsCompanion,
           liveRelayControlsVisible: isTvProfile && runtime.capabilities.supportsLiveRelay,
+          vodBufferingControlsVisible: runtime.capabilities.supportsBufferedVodStreaming,
         });
         const visibleOrder = order.filter((controlKey) => {
           const control = settingsControlsRef.current[controlKey];
@@ -2712,6 +2714,8 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
       try {
         const player = runtime.playbackFactory.createDirect({
           playbackKind: "vod",
+          // Read at player creation so toggling the setting never restarts a playing title.
+          ...(runtime.capabilities.supportsBufferedVodStreaming && loadBufferedVodStreaming() ? { bufferedVodStreaming: true } : {}),
           streamUrl: selectedTitle.streamUrl,
           videoElement: runtime.capabilities.nativeVideoSurface ? null : videoRef.current,
           container: runtime.platform === "android" ? androidContainerRef.current : runtime.capabilities.nativeVideoSurface ? avPlayContainerRef.current : null,
@@ -3403,6 +3407,8 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         setSubtitleLanguagePreference("fi");
         clearFavouriteGroups();
         clearLiveCountries();
+        saveBufferedVodStreaming(false);
+        setBufferedVodStreaming(false);
         clearCatalogClearedMarker();
         setLanguage("fi");
         setPlaylistUrl("");
@@ -3682,6 +3688,11 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             <button className={settingsFocusClass("playlist")} data-settings-focus="playlist" type="button" ref={(element) => registerSettingsControl("playlist", element)} onClick={changePlaylist}>Change playlist URL</button>
           </section>
           <LiveCountrySettings key={playlistUrl} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />
+          {runtime.capabilities.supportsBufferedVodStreaming && <section className="settings-section">
+            <h3>Movie buffering</h3>
+            <p className="hint">Experimental. The app downloads movies and episodes itself and keeps up to two minutes buffered, instead of the TV player's short buffer. Titles the app cannot buffer, such as Dolby Vision or DTS, play with the TV player as before. Applies from the next title you start.</p>
+            <button className={settingsFocusClass("vod-buffering")} data-settings-focus="vod-buffering" type="button" aria-pressed={bufferedVodStreaming} ref={(element) => registerSettingsControl("vod-buffering", element)} onClick={() => { const next = !bufferedVodStreaming; saveBufferedVodStreaming(next); setBufferedVodStreaming(next); setSettingsStatus(next ? "App buffering turned on for the next title." : "App buffering turned off; titles use the TV player."); }}>{`App buffering: ${bufferedVodStreaming ? "On" : "Off"}`}</button>
+          </section>}
           {!isTvProfile && <section className="settings-section">
             <h3>TV connection</h3>
             <p className="hint">Pair each TV once, then choose the named target before sending playback. On Vite development, an empty relay address uses the local /api proxy.</p>

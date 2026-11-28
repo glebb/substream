@@ -35,6 +35,7 @@ describe("application runtime composition", () => {
       directGuideRequests: true,
       supportsCompanion: true,
       supportsLiveRelay: false,
+      supportsBufferedVodStreaming: true,
       companionLocalMediaTransport: "hls",
     });
     expect(runtime.playbackFactory.constructor.name).toBe("WebOsPlaybackPlayerFactory");

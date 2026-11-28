@@ -6,14 +6,21 @@ import { VodSubtitleController } from "../../application/vod-subtitle-controller
 const { isHlsSupported, hlsInstances } = vi.hoisted(() => ({ isHlsSupported: vi.fn(() => false), hlsInstances: [] as unknown[] }));
 const { canRemux, remuxInstances } = vi.hoisted(() => ({ canRemux: vi.fn(() => false), remuxInstances: [] as Array<{
   start: ReturnType<typeof vi.fn>; seek: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>;
-  handlers: { onReady(): void; onError(reason: "cors-range" | "unsupported-audio"): void };
+  handlers: RemuxHandlers;
 }> }));
+type RemuxHandlers = {
+  onReady(): void;
+  onError(reason: "cors-range" | "unsupported-audio" | "buffer-failed" | "provider-timeout", audioCodec?: string, playheadSeconds?: number): void;
+  forwardBufferSeconds?: number; backBufferSeconds?: number; allowAudioConversion?: boolean; rejectDolbyVision?: boolean;
+};
 vi.mock("./browser-vod-remux.ts", () => ({
   canRemuxBrowserVod: canRemux,
   BrowserVodRemuxSession: class {
     start = vi.fn(); seek = vi.fn(); dispose = vi.fn(); stop = vi.fn();
     getBufferDiagnostics = () => "Buffer: 0.0s · Refill: active";
-    constructor(_video: HTMLVideoElement, readonly handlers: { onReady(): void; onError(reason: "cors-range" | "unsupported-audio"): void }) {
+    getAudioTracks = () => [];
+    getPlaybackCodecs = () => ({});
+    constructor(_video: HTMLVideoElement, readonly handlers: RemuxHandlers) {
       remuxInstances.push(this);
     }
   },
@@ -77,6 +84,79 @@ describe("HtmlVideoPlayer", () => {
     dispatch("loadedmetadata");
     expect(video.currentTime).toBe(42);
     expect(player.isVodSubtitleDiscoveryComplete()).toBe(true);
+    player.destroy();
+  });
+
+  it("streams LG VOD through the opt-in app buffer with native-fallback hints", () => {
+    const { video } = fakeVideo();
+    // LG reports native HLS, so an HLS title never loads hls.js here.
+    vi.mocked(video.canPlayType).mockImplementation((mime) => mime.includes("mpegurl") ? "maybe" : "");
+    canRemux.mockReturnValue(true);
+    const player = new WebOsHtmlVideoPlayer(video, undefined, { bufferedVodStreaming: true });
+    player.setVodSubtitleMode(true);
+    const url = "https://provider.example.invalid/movie/fixture-user/fixture-password/42.mp4";
+    player.load(url);
+    expect(remuxInstances).toHaveLength(1);
+    expect(remuxInstances[0]!.start).toHaveBeenCalledWith(url);
+    expect(remuxInstances[0]!.handlers).toMatchObject({ forwardBufferSeconds: 120, backBufferSeconds: 10, allowAudioConversion: false, rejectDolbyVision: true, splitTracks: true, startupBufferSeconds: 10, rangeRequestBytes: 4 * 1024 * 1024 });
+    expect(video.src).not.toBe(url);
+    expect(player.getStreamInformation().playbackEngine).toBe("App buffer (MSE)");
+    // HLS and unknown containers keep the native path even when opted in.
+    player.load("https://provider.example.invalid/movie/fixture-user/fixture-password/43.m3u8");
+    player.load("https://provider.example.invalid/movie/fixture-user/fixture-password/44.avi");
+    expect(remuxInstances).toHaveLength(1);
+    expect(hlsInstances).toHaveLength(0);
+    expect(video.src).toBe("https://provider.example.invalid/movie/fixture-user/fixture-password/44.avi");
+    player.destroy();
+  });
+
+  it("falls back to LG native playback when the app buffer cannot start, without retrying it for that title", () => {
+    const { video } = fakeVideo();
+    canRemux.mockReturnValue(true);
+    const onStateChange = vi.fn();
+    const player = new WebOsHtmlVideoPlayer(video, undefined, { bufferedVodStreaming: true });
+    player.setEventHandlers({ onStateChange });
+    player.setVodSubtitleMode(true);
+    const url = "https://provider.example.invalid/movie/fixture-user/fixture-password/42.mkv";
+    player.load(url);
+    remuxInstances[0]!.handlers.onError("unsupported-audio", "DTS", 600);
+    expect(video.src).toBe(url);
+    expect(onStateChange).not.toHaveBeenCalledWith("error");
+    expect(player.getPlaybackDiagnostics()).toContain("audio requires conversion (DTS); playing natively");
+    expect(player.getStreamInformation()).toMatchObject({ playbackEngine: "TV player (fallback)", appBufferFallbackReason: "unsupported-audio DTS" });
+    // A background resume reloads the same URL natively instead of retrying MSE.
+    player.load(url);
+    expect(remuxInstances).toHaveLength(1);
+    player.destroy();
+  });
+
+  it("resumes LG native playback at the reached position when the app buffer fails mid-title", () => {
+    const { video, dispatch } = fakeVideo();
+    canRemux.mockReturnValue(true);
+    const player = new WebOsHtmlVideoPlayer(video, undefined, { bufferedVodStreaming: true });
+    player.setVodSubtitleMode(true);
+    const url = "https://provider.example.invalid/movie/fixture-user/fixture-password/42.mkv";
+    player.load(url);
+    remuxInstances[0]!.handlers.onReady();
+    remuxInstances[0]!.handlers.onError("buffer-failed", undefined, 64);
+    expect(video.src).toBe(url);
+    Object.assign(video, { readyState: 4 });
+    dispatch("loadedmetadata");
+    expect(video.currentTime).toBe(64);
+    player.destroy();
+  });
+
+  it("retries a dropped provider request in the LG app buffer from the reached position", () => {
+    vi.useFakeTimers();
+    const { video } = fakeVideo();
+    canRemux.mockReturnValue(true);
+    const player = new WebOsHtmlVideoPlayer(video, undefined, { bufferedVodStreaming: true });
+    player.setVodSubtitleMode(true);
+    player.load("https://provider.example.invalid/movie/fixture-user/fixture-password/42.mkv");
+    remuxInstances[0]!.handlers.onReady();
+    remuxInstances[0]!.handlers.onError("provider-timeout", undefined, 900);
+    vi.advanceTimersByTime(1000);
+    expect(remuxInstances[0]!.seek).toHaveBeenCalledWith(900);
     player.destroy();
   });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BrowserVodRemuxSession } from "./browser-vod-remux.ts";
+import { BrowserVodRemuxSession, type BrowserVodRemuxOptions } from "./browser-vod-remux.ts";
 import { VOD_REMUX_AUDIO_MIME_CODECS, type VodRemuxWorkerRequest, VodRemuxWorkerResponse } from "./vod-remux-protocol.ts";
 
 class FakeTimeRanges {
@@ -23,7 +23,13 @@ class FakeMediaSource extends EventTarget {
   readyState: "closed" | "open" | "ended" = "closed";
   duration = NaN;
   readonly buffer = new FakeSourceBuffer();
-  readonly addSourceBuffer = vi.fn((_mimeType: string) => this.buffer as unknown as SourceBuffer);
+  /** The first buffer is `buffer`; split-track sessions add an audio buffer second. */
+  readonly buffers: FakeSourceBuffer[] = [];
+  readonly addSourceBuffer = vi.fn((_mimeType: string) => {
+    const buffer = this.buffers.length === 0 ? this.buffer : new FakeSourceBuffer();
+    this.buffers.push(buffer);
+    return buffer as unknown as SourceBuffer;
+  });
   readonly endOfStream = vi.fn();
   open(): void { this.readyState = "open"; this.dispatchEvent(new Event("sourceopen")); }
 }
@@ -49,7 +55,7 @@ class FakeVideo extends EventTarget {
 const mimeType = 'video/mp4; codecs="avc1.64001f,mp4a.40.2"';
 const url = "https://provider.example.invalid/movie.mkv?token=synthetic";
 
-function fixture(initialRemotePlayback = false) {
+function fixture(initialRemotePlayback = false, extraOptions: Partial<BrowserVodRemuxOptions> = {}) {
   FakeMediaSource.supported = true;
   FakeMediaSource.isTypeSupported.mockClear();
   const video = new FakeVideo();
@@ -66,6 +72,7 @@ function fixture(initialRemotePlayback = false) {
     onReady,
     onError: (reason) => errors.push(reason),
     onAudioTracksChange,
+    ...extraOptions,
     mediaSourceConstructor: FakeMediaSource as unknown as typeof MediaSource,
     workerFactory: () => {
       const worker = new FakeWorker();
@@ -273,6 +280,121 @@ describe("BrowserVodRemuxSession", () => {
     source.buffer.updating = false;
     source.buffer.dispatchEvent(new Event("updateend"));
     expect(worker.messages.filter(m => m.type === "ack")).toHaveLength(1);
+    f.session.dispose();
+  });
+
+  it("forwards native-fallback hints and keeps a deeper configured forward buffer", () => {
+    const f = fixture(false, { forwardBufferSeconds: 120, backBufferSeconds: 10, allowAudioConversion: false, rejectDolbyVision: true });
+    const source = f.start();
+    const worker = f.workers[0]!;
+    expect(worker.messages[0]).toMatchObject({ type: "start", allowAudioConversion: false, rejectDolbyVision: true });
+    worker.emit({ type: "metadata", durationSeconds: 1000, mimeType, audioTracks: [], selectedAudioTrackId: 0 });
+    worker.emit({ type: "chunk", buffer: new Uint8Array(1024).buffer });
+    // 60 seconds ahead would stop a default 30-second session; 120 keeps refilling.
+    source.buffer.buffered.set([[0, 60]]);
+    source.buffer.updating = false;
+    source.buffer.dispatchEvent(new Event("updateend"));
+    expect(worker.messages.filter(m => m.type === "ack")).toHaveLength(1);
+    expect(f.session.getBufferDiagnostics()).toContain("Buffer: 60.0s / 120s target");
+    f.session.dispose();
+  });
+
+  it("feeds split video and audio streams into separate SourceBuffers and waits for the shorter one", () => {
+    const f = fixture(false, { splitTracks: true, forwardBufferSeconds: 120 });
+    const source = f.start();
+    const worker = f.workers[0]!;
+    expect(worker.messages[0]).toMatchObject({ type: "start", splitTracks: true });
+    worker.emit({ type: "metadata", durationSeconds: 1000, mimeType: 'video/mp4; codecs="avc1.640028"', audioMimeType: 'audio/mp4; codecs="ec-3"', audioTracks: [], selectedAudioTrackId: 0 });
+    expect(source.addSourceBuffer.mock.calls.map(([type]) => type)).toEqual(['video/mp4; codecs="avc1.640028"', 'audio/mp4; codecs="ec-3"']);
+    const [videoBuffer, audioBuffer] = source.buffers as [FakeSourceBuffer, FakeSourceBuffer];
+    expect(f.session.getPlaybackCodecs()).toEqual({ videoCodec: "avc1.640028", audioCodec: "ec-3" });
+    worker.emit({ type: "chunk", buffer: new Uint8Array(100).fill(1).buffer });
+    expect(videoBuffer.appendBuffer).toHaveBeenCalledOnce();
+    videoBuffer.buffered.set([[0, 10]]);
+    videoBuffer.updating = false;
+    videoBuffer.dispatchEvent(new Event("updateend"));
+    // Video alone is not playable: no audio yet means nothing is buffered ahead.
+    expect(f.onReady).not.toHaveBeenCalled();
+    worker.emit({ type: "chunk", buffer: new Uint8Array(50).fill(2).buffer, track: "audio" });
+    expect(audioBuffer.appendBuffer).toHaveBeenCalledOnce();
+    expect(new Uint8Array(audioBuffer.appendBuffer.mock.calls[0]![0] as ArrayBuffer)).toEqual(new Uint8Array(50).fill(2));
+    expect(videoBuffer.appendBuffer).toHaveBeenCalledOnce();
+    audioBuffer.buffered.set([[0, 4]]);
+    audioBuffer.updating = false;
+    audioBuffer.dispatchEvent(new Event("updateend"));
+    expect(f.onReady).toHaveBeenCalledOnce();
+    expect(f.session.getBufferDiagnostics()).toContain("Buffer: 4.0s");
+    f.session.dispose();
+  });
+
+  it("rejects an audio-track chunk in muxed mode and a split stream without an audio type", () => {
+    const muxed = fixture();
+    muxed.start();
+    muxed.workers[0]!.emit({ type: "metadata", durationSeconds: 100, mimeType, audioTracks: [], selectedAudioTrackId: 0 });
+    muxed.workers[0]!.emit({ type: "chunk", buffer: new Uint8Array(10).buffer, track: "audio" });
+    expect(muxed.errors).toEqual(["buffer-failed"]);
+    muxed.session.dispose();
+    const split = fixture(false, { splitTracks: true });
+    split.start();
+    split.workers[0]!.emit({ type: "metadata", durationSeconds: 100, mimeType: 'video/mp4; codecs="avc1.640028"', audioTracks: [], selectedAudioTrackId: 0 });
+    expect(split.errors).toEqual(["browser-unsupported"]);
+    split.session.dispose();
+  });
+
+  it("waits for the configured startup cushion and reports download speed and average bitrate", () => {
+    const f = fixture(false, { startupBufferSeconds: 10, rangeRequestBytes: 8 * 1024 * 1024 });
+    const source = f.start();
+    const worker = f.workers[0]!;
+    expect(worker.messages[0]).toMatchObject({ type: "start", rangeRequestBytes: 8 * 1024 * 1024 });
+    worker.emit({ type: "metadata", durationSeconds: 1000, sourceBytes: 1_250_000_000, mimeType, audioTracks: [], selectedAudioTrackId: 0 });
+    worker.emit({ type: "chunk", buffer: new Uint8Array(100).buffer });
+    source.buffer.buffered.set([[0, 6]]);
+    source.buffer.updating = false;
+    source.buffer.dispatchEvent(new Event("updateend"));
+    expect(f.onReady).not.toHaveBeenCalled();
+    source.buffer.buffered.set([[0, 10]]);
+    source.buffer.dispatchEvent(new Event("updateend"));
+    expect(f.onReady).toHaveBeenCalledOnce();
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(1_000_000);
+    worker.emit({ type: "progress", phase: "downloading", downloadedBytes: 0 });
+    now.mockReturnValue(1_004_000);
+    worker.emit({ type: "progress", phase: "downloading", downloadedBytes: 20_000_000 });
+    // 20 MB in 4 s is 40 Mb/s; 1.25 GB over 1000 s averages 10 Mb/s.
+    expect(f.session.getDownloadStats()).toEqual({ downloadBitsPerSecond: 40_000_000, averageBitsPerSecond: 10_000_000 });
+    f.session.dispose();
+  });
+
+  it("treats a quota rejection with media ahead as a full buffer and resumes after playback drains it", () => {
+    const f = fixture(false, { forwardBufferSeconds: 120 });
+    const source = f.start();
+    const worker = f.workers[0]!;
+    worker.emit({ type: "metadata", durationSeconds: 1000, mimeType, audioTracks: [], selectedAudioTrackId: 0 });
+    worker.emit({ type: "chunk", buffer: new Uint8Array(1024).buffer });
+    source.buffer.buffered.set([[0, 30]]);
+    source.buffer.updating = false;
+    source.buffer.dispatchEvent(new Event("updateend"));
+    expect(worker.messages.filter(m => m.type === "ack")).toHaveLength(1);
+    source.buffer.appendBuffer.mockImplementation(() => { throw new DOMException(url, "QuotaExceededError"); });
+    const chunk = Uint8Array.from({ length: 64 * 1024 }, (_, i) => i % 251);
+    worker.emit({ type: "chunk", buffer: chunk.buffer });
+    expect(f.errors).toEqual([]);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    expect(f.session.getBufferDiagnostics()).toContain("(memory limited)");
+    const attempts = source.buffer.appendBuffer.mock.calls.length;
+    // 25 seconds ahead is still above the drain threshold: no new append.
+    f.video.currentTime = 5;
+    source.buffer.buffered.set([[0, 30]]);
+    f.video.dispatchEvent(new Event("timeupdate"));
+    expect(source.buffer.appendBuffer.mock.calls.length).toBe(attempts);
+    // After ten seconds played, the same unconsumed bytes are offered again.
+    source.buffer.appendBuffer.mockImplementation(() => { source.buffer.updating = true; });
+    f.video.currentTime = 12;
+    source.buffer.buffered.set([[5, 30]]);
+    f.video.dispatchEvent(new Event("timeupdate"));
+    expect(source.buffer.appendBuffer.mock.calls.length).toBe(attempts + 1);
+    expect(new Uint8Array(source.buffer.appendBuffer.mock.calls.at(-1)![0] as ArrayBuffer)).toEqual(chunk);
+    expect(f.errors).toEqual([]);
     f.session.dispose();
   });
 

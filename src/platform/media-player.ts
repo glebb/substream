@@ -92,6 +92,14 @@ export interface StreamInformation {
   subtitleLanguage?: string | undefined;
   subtitleCodec?: string | undefined;
   bufferedSeconds?: number | undefined;
+  /** Which component buffers the media, when a platform offers a choice. */
+  playbackEngine?: string | undefined;
+  /** Fixed code for why app buffering handed a title to the native player. */
+  appBufferFallbackReason?: string | undefined;
+  /** App-buffer provider download speed, bits per second. */
+  appDownloadBitrate?: number | undefined;
+  /** Whole-file size over duration, bits per second. */
+  sourceAverageBitrate?: number | undefined;
   decodedFrames?: number | undefined;
   droppedFrames?: number | undefined;
 }
@@ -198,6 +206,8 @@ export interface DirectPlayerRequest {
   /** Playback intent for native engines that need it when opening a media item. */
   playbackKind?: "live" | "vod";
   resumeSeconds?: number;
+  /** VOD only: buffer in the app (MSE) instead of the native player, where the platform supports it. */
+  bufferedVodStreaming?: boolean;
   /** Browser video node, when the runtime uses HTML media playback. */
   videoElement?: HTMLVideoElement | null;
   /** Platform-owned video container, such as a Tizen AVPlay object element. */

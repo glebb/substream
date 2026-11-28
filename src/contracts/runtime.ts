@@ -12,6 +12,8 @@ export interface RuntimeCapabilities {
   directGuideRequests: boolean;
   supportsCompanion: boolean;
   supportsLiveRelay: boolean;
+  /** The player can buffer VOD files in the app (MSE) as an opt-in alternative to native playback. */
+  supportsBufferedVodStreaming: boolean;
   /** How the TV requests companion-staged local files; LG needs segmented HLS. */
   companionLocalMediaTransport: "progressive" | "hls";
 }

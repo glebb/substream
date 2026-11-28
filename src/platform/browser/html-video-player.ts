@@ -21,6 +21,25 @@ const DVB_MAX_CAPTURED_FRAGMENT_BYTES = 20 * 1024 * 1024;
 const DVB_MAX_PENDING_FRAGMENTS = 2;
 const DVB_CAPTURE_WINDOW_BYTES = Math.floor(LIVE_DVB_MAX_FRAGMENT_BYTES / TS_PACKET_BYTES) * TS_PACKET_BYTES;
 
+/** Short fixed code for why the app buffer gave up: the reason, the audio label, and for MSE rejections the codec families. */
+function fallbackCode(reason: string, audioCodec: string | undefined, codecs: { videoCodec?: string; audioCodec?: string }): string {
+  const family = (codec: string | undefined) => codec?.match(/^[a-z0-9-]{2,8}/i)?.[0];
+  const rejected = reason === "browser-unsupported" ? [family(codecs.videoCodec), family(codecs.audioCodec)].filter(Boolean).join(" ") : "";
+  return [reason, audioCodec, rejected].filter(Boolean).join(" ");
+}
+
+/** Buffer depth for opt-in app-owned VOD streaming. */
+export interface BufferedVodStreamingProfile {
+  forwardBufferSeconds: number;
+  backBufferSeconds: number;
+  /** Feed video and audio through separate SourceBuffers (required for Dolby audio on LG). */
+  splitTracks?: boolean;
+  /** Seconds buffered before playback starts or resumes after a seek. */
+  startupBufferSeconds?: number;
+  /** Provider range request size with read-ahead. */
+  rangeRequestBytes?: number;
+}
+
 export interface HtmlVideoBackgroundSnapshot {
   streamUrl: string;
   currentTimeSeconds: number;
@@ -163,6 +182,19 @@ export class HtmlVideoPlayer implements MediaPlayer {
   /** Platform adapters can use a native Matroska pipeline instead of MP4 MSE. */
   protected shouldRemuxMatroska(): boolean { return true; }
 
+  /**
+   * Opt-in app-owned buffering for a provider VOD URL: bounded range requests,
+   * an on-device MP4 re-fragment and a deep MSE buffer instead of the
+   * browser's native progressive player. Null keeps native playback.
+   */
+  protected bufferedVodStreamingProfile(_streamUrl: string): BufferedVodStreamingProfile | null { return null; }
+
+  /** A URL whose app-buffered attempt failed stays on native playback until another URL loads. */
+  private nativeVodFallbackUrl: string | undefined;
+  /** Fixed failure code (never a URL or message) for the Stream information row. */
+  private nativeVodFallbackCode = "";
+  private bufferedVodActive = false;
+
   constructor(private readonly video: HTMLVideoElement, private readonly workerFactory?: () => WorkerPort) {
     this.eventListeners = [
       ["loadstart", () => this.emit("loading")],
@@ -286,8 +318,15 @@ export class HtmlVideoPlayer implements MediaPlayer {
       return;
     }
     this.armPlaybackStartTimer(generation);
-    const wantsRemux = this.shouldRemuxMatroska() && this.vodSubtitleMode
-      && (localMedia ? localMedia.remux : /\.mkv(?:[?#]|$)/i.test(streamUrl));
+    if (this.nativeVodFallbackUrl !== streamUrl) this.nativeVodFallbackUrl = undefined;
+    const requestedProfile = !localMedia && this.vodSubtitleMode && !this.liveSubtitleMode
+      && this.nativeVodFallbackUrl === undefined && !/\.m3u8(?:[?#]|$)/i.test(streamUrl)
+      ? this.bufferedVodStreamingProfile(streamUrl) : null;
+    // Without MSE and workers the opt-in has nothing to use; play natively.
+    const bufferedProfile = requestedProfile && canRemuxBrowserVod() ? requestedProfile : null;
+    this.bufferedVodActive = bufferedProfile !== null;
+    const wantsRemux = bufferedProfile !== null || (this.shouldRemuxMatroska() && this.vodSubtitleMode
+      && (localMedia ? localMedia.remux : /\.mkv(?:[?#]|$)/i.test(streamUrl)));
     if (wantsRemux && localMedia && !canRemuxBrowserVod()) {
       // Without MSE/workers the browser may still decode the file natively.
       localMedia.remux = false;
@@ -314,7 +353,18 @@ export class HtmlVideoPlayer implements MediaPlayer {
         onAudioTracksChange: (tracks) => {
           if (generation === this.loadGeneration && this.remuxSession === session) this.eventHandlers?.onAudioTracksChange?.(tracks);
         },
-        onError: (reason, audioCodec) => {
+        ...(bufferedProfile ? {
+          forwardBufferSeconds: bufferedProfile.forwardBufferSeconds,
+          backBufferSeconds: bufferedProfile.backBufferSeconds,
+          // The native player decodes Dolby audio and Dolby Vision itself; a
+          // software AAC conversion or wrong-colour HEVC would be worse.
+          allowAudioConversion: false,
+          rejectDolbyVision: true,
+          ...(bufferedProfile.splitTracks ? { splitTracks: true } : {}),
+          ...(bufferedProfile.startupBufferSeconds !== undefined ? { startupBufferSeconds: bufferedProfile.startupBufferSeconds } : {}),
+          ...(bufferedProfile.rangeRequestBytes !== undefined ? { rangeRequestBytes: bufferedProfile.rangeRequestBytes } : {}),
+        } : {}),
+        onError: (reason, audioCodec, playheadSeconds) => {
           if (generation !== this.loadGeneration || this.remuxSession !== session) return;
           const reasons = {
             "cors-range": "provider request rejected: CORS or network",
@@ -342,8 +392,18 @@ export class HtmlVideoPlayer implements MediaPlayer {
             this.remuxStatus = fallbackStatus;
             return;
           }
+          const resumeSeconds = playheadSeconds !== undefined && Number.isFinite(playheadSeconds) ? Math.max(0, playheadSeconds) : undefined;
+          if (bufferedProfile) {
+            // A provider that already streamed may have dropped one request;
+            // retry the app buffer first. Anything else, including a first
+            // attempt the browser or provider cannot serve, plays natively.
+            if (sessionReady && (reason === "provider-timeout" || reason === "cors-range")
+              && this.scheduleRecovery(() => session.seek(this.recoveryStartSeconds), resumeSeconds)) return;
+            this.fallBackToNativeVod(streamUrl, resumeSeconds ?? 0, reasons[reason] + (audioCodec ? ` (${audioCodec})` : ""), fallbackCode(reason, audioCodec, session.getPlaybackCodecs()));
+            return;
+          }
           if ((reason === "provider-timeout" || reason === "cors-range")
-            && this.scheduleRecovery(() => session.seek(this.recoveryStartSeconds))) return;
+            && this.scheduleRecovery(() => session.seek(this.recoveryStartSeconds), resumeSeconds)) return;
           this.clearPlaybackStartTimer();
           this.emit("error");
         },
@@ -511,6 +571,18 @@ export class HtmlVideoPlayer implements MediaPlayer {
       audioTrackCount: audioTracks.length || (audioTrackList(this.video) || this.remuxSession ? 0 : undefined),
       subtitleTrackCount: Math.max(subtitles.length, this.hls?.subtitleTracks?.length ?? 0) || (this.isVodSubtitleDiscoveryComplete() ? 0 : undefined),
     };
+    if (this.bufferedVodActive && this.remuxSession) {
+      info.playbackEngine = "App buffer (MSE)";
+      const stats = this.remuxSession.getDownloadStats?.();
+      if (stats?.downloadBitsPerSecond !== undefined) info.appDownloadBitrate = stats.downloadBitsPerSecond;
+      if (stats?.averageBitsPerSecond !== undefined) info.sourceAverageBitrate = stats.averageBitsPerSecond;
+    }
+    else if (this.nativeVodFallbackUrl !== undefined && this.nativeVodFallbackUrl === this.sourceUrl) {
+      info.playbackEngine = "TV player (fallback)";
+      // A separate row keeps the engine label and the reason each within the
+      // 48-character limit for technical values.
+      if (this.nativeVodFallbackCode) info.appBufferFallbackReason = this.nativeVodFallbackCode;
+    }
     const ranges = this.video.buffered;
     if (ranges) for (let index = 0; index < ranges.length; index += 1) {
       if (ranges.start(index) <= this.video.currentTime && ranges.end(index) >= this.video.currentTime) {
@@ -980,14 +1052,28 @@ export class HtmlVideoPlayer implements MediaPlayer {
     });
   }
 
-  private scheduleRecovery(recover: () => void): boolean {
+  /** Replays a failed app-buffered VOD URL through the native player at the same position. */
+  private fallBackToNativeVod(streamUrl: string, resumeSeconds: number, reason: string, code: string): void {
+    const wasPaused = this.userPaused;
+    this.nativeVodFallbackUrl = streamUrl;
+    this.nativeVodFallbackCode = code;
+    this.load(streamUrl);
+    if (resumeSeconds > 1) this.seekTo(resumeSeconds);
+    if (wasPaused) this.pause();
+    this.remuxStatus = `${reason}; playing natively`;
+  }
+
+  private scheduleRecovery(recover: () => void, startSeconds?: number): boolean {
     if (this.playbackFailed || this.userPaused || !this.sourceUrl) return false;
     if (this.recoveryTimer !== undefined) return true;
     const delay = NETWORK_RECOVERY_DELAYS_MS[this.recoveryAttempts];
     if (delay === undefined) return false;
     this.recoveryAttempts += 1;
     this.recoveryActive = true;
-    this.recoveryStartSeconds = Number.isFinite(this.video.currentTime) ? Math.max(0, this.video.currentTime) : 0;
+    // A failed MSE session has already detached its media, so its caller
+    // supplies the playhead it reached instead of the reset element time.
+    this.recoveryStartSeconds = startSeconds !== undefined && Number.isFinite(startSeconds) ? Math.max(0, startSeconds)
+      : Number.isFinite(this.video.currentTime) ? Math.max(0, this.video.currentTime) : 0;
     this.clearPlaybackStartTimer();
     this.clearBufferingTimer();
     // Ignore a rejected play promise from the failed source during backoff.

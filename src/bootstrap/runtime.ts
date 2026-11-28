@@ -58,6 +58,8 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
       directGuideRequests: tizen || webos || android,
       supportsCompanion: true,
       supportsLiveRelay: !webos && !android && nativeVideoSurface,
+      // LG's native progressive buffer is short and fixed; the opt-in app buffer can be deeper.
+      supportsBufferedVodStreaming: webos,
       // LG's native progressive pipeline exhausts memory on long companion files; HLS stays bounded.
       companionLocalMediaTransport: webos ? "hls" : "progressive",
     },

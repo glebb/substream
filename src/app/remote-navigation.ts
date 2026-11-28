@@ -95,6 +95,7 @@ export type SettingsControlKey =
   | "back"
   | "playlist"
   | "live-countries-edit"
+  | "vod-buffering"
   | "companion-url"
   | "companion-enabled"
   | "companion-start"
@@ -129,6 +130,7 @@ export interface SettingsControlOrderOptions {
   hasSubtitleKey: boolean;
   liveRelayControlsVisible?: boolean;
   companionControlsVisible?: boolean;
+  vodBufferingControlsVisible?: boolean;
 }
 
 /** Returns visible Settings controls in their logical DOM order. */
@@ -144,6 +146,7 @@ export function settingsControlOrder(options: SettingsControlOrderOptions): Sett
     "ui-language",
     "playlist",
     "live-countries-edit",
+    ...(options.vodBufferingControlsVisible ? ["vod-buffering"] as const : []),
     "subtitle-language",
     ...(options.apiKeyEditorOpen ? ["api-key-input", "api-key-save", "api-key-cancel"] as const : ["api-key-edit"] as const),
     ...(options.hasSubtitleKey ? ["remove-api-key"] as const : []),

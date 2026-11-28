@@ -1,6 +1,29 @@
-import { HtmlVideoPlayer, type HtmlVideoBackgroundSnapshot } from "../browser/html-video-player.ts";
+import { HtmlVideoPlayer, type BufferedVodStreamingProfile, type HtmlVideoBackgroundSnapshot } from "../browser/html-video-player.ts";
 import { bindWebOsPlaybackLifecycle, type WebOsLifecycleDocument, type WebOsLifecycleWindow } from "./playback-lifecycle.ts";
 import type { MediaPlayerEventHandlers, PlaybackState } from "../media-player.ts";
+
+/**
+ * Opt-in app buffer for LG VOD. LG's native progressive player keeps a short
+ * buffer that cannot be configured; this keeps up to two minutes ahead and
+ * shrinks automatically when the browser's media memory budget is smaller.
+ */
+export const WEBOS_BUFFERED_VOD_PROFILE: BufferedVodStreamingProfile = {
+  forwardBufferSeconds: 120,
+  backBufferSeconds: 10,
+  // LG MSE accepts ac-3/ec-3 only as audio/mp4, never muxed with video.
+  splitTracks: true,
+  // Start with a cushion that absorbs the slower first seconds of download.
+  startupBufferSeconds: 10,
+  // Fewer, larger provider requests; per-request latency limits sequential
+  // reads. 4 MiB keeps a slow (~5 Mbit/s) provider well inside the timeout.
+  rangeRequestBytes: 4 * 1024 * 1024,
+};
+const BUFFERED_VOD_CONTAINER = /\.(?:mkv|mp4|m4v|mov|webm)(?:[?#]|$)/i;
+
+export interface WebOsHtmlVideoPlayerOptions {
+  /** Play provider movie files through the app-owned MSE buffer, falling back to native playback. */
+  bufferedVodStreaming?: boolean;
+}
 
 /** HTML player with webOS app-background cleanup and guarded single-source restore. */
 export class WebOsHtmlVideoPlayer extends HtmlVideoPlayer {
@@ -8,6 +31,11 @@ export class WebOsHtmlVideoPlayer extends HtmlVideoPlayer {
   // Do not gate this on canPlayType("video/x-matroska"): LG can return empty
   // there while its native player successfully decodes the same file.
   protected override shouldRemuxMatroska(): boolean { return false; }
+
+  protected override bufferedVodStreamingProfile(streamUrl: string): BufferedVodStreamingProfile | null {
+    return this.options.bufferedVodStreaming === true && BUFFERED_VOD_CONTAINER.test(streamUrl)
+      ? WEBOS_BUFFERED_VOD_PROFILE : null;
+  }
 
   private lifecycleSnapshot: HtmlVideoBackgroundSnapshot | null = null;
   private removeLifecycleListeners: (() => void) | undefined;
@@ -19,6 +47,7 @@ export class WebOsHtmlVideoPlayer extends HtmlVideoPlayer {
   constructor(
     video: HTMLVideoElement,
     lifecycle?: { document: WebOsLifecycleDocument; window: WebOsLifecycleWindow },
+    private readonly options: WebOsHtmlVideoPlayerOptions = {},
   ) {
     super(video);
     const targets = lifecycle ?? (typeof document !== "undefined" && typeof window !== "undefined"

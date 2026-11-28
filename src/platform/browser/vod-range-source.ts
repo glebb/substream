@@ -1,5 +1,10 @@
 const MAX_CACHED_BYTES = 2 * 1024 * 1024;
+const MAX_REQUEST_BYTES_LIMIT = 16 * 1024 * 1024;
+/** Backoff for a dropped request once the provider has already served this file. */
+const TRANSIENT_RETRY_DELAYS_MS = [500, 1_500, 3_000];
 const REQUEST_TIMEOUT_MS = 15_000;
+/** Larger read-ahead requests get time for a slow provider: at least 2 Mbit/s. */
+const MIN_TIMEOUT_BITS_PER_SECOND = 2_000_000;
 
 export class VodRangeSourceError extends Error {
   constructor(readonly reason: "request" | "redirect" | "timeout" | "status" | "metadata" | "range" | "size" | "disposed") {
@@ -10,7 +15,7 @@ export class VodRangeSourceError extends Error {
       status: "Video provider does not support byte ranges",
       metadata: "Video provider range metadata is missing or hidden",
       range: "Video provider returned an invalid byte range",
-      size: "Video range request exceeds the 2 MiB limit",
+      size: "Video range request exceeds the request size limit",
       disposed: "Video range source has been disposed",
     };
     super(messages[reason]);
@@ -38,11 +43,30 @@ export class VodRangeSource {
   private removeExternalAbort = () => {};
   private cancelActive: (() => void) | undefined;
   private readQueue: Promise<void> = Promise.resolve();
+  private readonly maxRequestBytes: number;
+  private readonly minRequestBytes: number;
+  /** Response bytes received so far; used for a download-speed diagnostic. */
+  downloadedBytes = 0;
 
   constructor(
     private readonly url: string,
-    private readonly options: { signal?: AbortSignal; request?: typeof fetch } = {},
+    private readonly options: {
+      signal?: AbortSignal; request?: typeof fetch;
+      /** Largest single range request and cache entry (default 2 MiB, at most 16 MiB). */
+      maxRequestBytes?: number;
+      /** Read ahead: fetch at least this many bytes per request and serve later reads from the cache. */
+      minRequestBytes?: number;
+      /**
+       * Retry a timed-out, dropped or rejected request after the provider has
+       * already served this file, instead of failing the whole stream.
+       */
+      retryTransientFailures?: boolean;
+    } = {},
   ) {
+    const bytes = (value: number | undefined, fallback: number) =>
+      value !== undefined && Number.isSafeInteger(value) && value > 0 ? Math.min(MAX_REQUEST_BYTES_LIMIT, value) : fallback;
+    this.maxRequestBytes = bytes(options.maxRequestBytes, MAX_CACHED_BYTES);
+    this.minRequestBytes = Math.min(this.maxRequestBytes, bytes(options.minRequestBytes, 0));
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
@@ -63,7 +87,7 @@ export class VodRangeSource {
         throw new VodRangeSourceError("range");
       }
       if (end === start) return new Uint8Array(0);
-      if (end - start > MAX_CACHED_BYTES) throw new VodRangeSourceError("size");
+      if (end - start > this.maxRequestBytes) throw new VodRangeSourceError("size");
       if (this.size !== undefined) {
         if (start >= this.size) return new Uint8Array(0);
         end = Math.min(end, this.size);
@@ -73,10 +97,37 @@ export class VodRangeSource {
         return cached.bytes.slice(start - cached.start, end - cached.start);
       }
 
-      const result = await this.fetchRange(start, end);
+      // A read that starts inside the cache fetches only the missing tail.
+      const head = cached && start >= cached.start && start < cached.end ? cached.bytes.slice(start - cached.start) : undefined;
+      const fetchStart = head ? cached!.end : start;
+      // Fewer, larger requests: the provider's per-request latency, not its
+      // bandwidth, often limits sequential range reads.
+      let requestEnd = Math.max(end, fetchStart + this.minRequestBytes);
+      if (this.size !== undefined) requestEnd = Math.min(requestEnd, this.size);
+      let result: Awaited<ReturnType<VodRangeSource["fetchRange"]>>;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = await this.fetchRange(fetchStart, requestEnd, end);
+          break;
+        } catch (error) {
+          const delay = TRANSIENT_RETRY_DELAYS_MS[attempt];
+          // Only after a successful response: a provider that rejects the
+          // first request (CORS, no ranges) should fail fast to native playback.
+          const transient = error instanceof VodRangeSourceError && ["timeout", "request", "status"].includes(error.reason);
+          if (!this.options.retryTransientFailures || this.size === undefined || !transient || delay === undefined) throw error;
+          await this.pause(delay);
+        }
+      }
       this.assertUsable();
       this.size = result.total;
       this.cache = { start: result.start, end: result.start + result.bytes.length, bytes: result.bytes };
+      if (head) {
+        const tail = result.bytes.slice(0, Math.max(0, Math.min(end, result.start + result.bytes.length) - result.start));
+        const joined = new Uint8Array(head.length + tail.length);
+        joined.set(head);
+        joined.set(tail, head.length);
+        return joined;
+      }
       if (start >= result.start + result.bytes.length) return new Uint8Array(0);
       return result.bytes.slice(start - result.start, Math.min(end, result.start + result.bytes.length) - result.start);
     } finally {
@@ -93,6 +144,19 @@ export class VodRangeSource {
     return this.size;
   }
 
+  /** Waits for a retry delay, ending early with the usual error if disposed or aborted. */
+  private pause(milliseconds: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.options.signal?.removeEventListener("abort", finish);
+        try { this.assertUsable(); resolve(); } catch (error) { reject(error); }
+      };
+      const timer = setTimeout(finish, milliseconds);
+      this.options.signal?.addEventListener("abort", finish, { once: true });
+    });
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -107,7 +171,12 @@ export class VodRangeSource {
     if (this.options.signal?.aborted) throw new VodRangeSourceAbortedError();
   }
 
-  private async fetchRange(start: number, requestedEnd: number): Promise<{ start: number; bytes: Uint8Array; total: number }> {
+  /**
+   * `requiredEnd` is what the caller needs; bytes up to `requestedEnd` are
+   * read-ahead. Providers may cap a range response, so a shorter answer that
+   * still covers `requiredEnd` is valid.
+   */
+  private async fetchRange(start: number, requestedEnd: number, requiredEnd = requestedEnd): Promise<{ start: number; bytes: Uint8Array; total: number }> {
     const controller = typeof AbortController === "function" ? new AbortController() : undefined;
     this.activeController = controller;
     const init: RequestInit = {
@@ -124,7 +193,7 @@ export class VodRangeSource {
     const timeout = setTimeout(() => {
       controller?.abort();
       rejectCancelled(new VodRangeSourceError("timeout"));
-    }, REQUEST_TIMEOUT_MS);
+    }, Math.max(REQUEST_TIMEOUT_MS, Math.ceil((requestedEnd - start) * 8 / MIN_TIMEOUT_BITS_PER_SECOND * 1000)));
     const onExternalAbort = () => {
       controller?.abort();
       rejectCancelled(new VodRangeSourceAbortedError());
@@ -180,7 +249,11 @@ export class VodRangeSource {
           if (start >= total) throw new VodRangeSourceError("range");
           parsed = { start, end: Math.min(requestedEnd, total) - 1, total };
           const partialLength = response.headers.get("content-length");
-          if (partialLength !== null && (!/^\d+$/.test(partialLength) || Number(partialLength) !== parsed.end - start + 1)) {
+          const length = partialLength !== null && /^\d+$/.test(partialLength) ? Number(partialLength) : NaN;
+          // A capped read-ahead response reports its own shorter length.
+          if (Number.isSafeInteger(length) && length > 0 && length < parsed.end - start + 1
+            && start + length >= Math.min(requiredEnd, total)) parsed = { start, end: start + length - 1, total };
+          if (partialLength !== null && length !== parsed.end - start + 1) {
             throw new VodRangeSourceError("range");
           }
         } catch (error) {
@@ -189,17 +262,18 @@ export class VodRangeSource {
         }
       }
       if (!parsed || parsed.start !== start || parsed.end > requestedEnd - 1
-        || (parsed.end < requestedEnd - 1 && parsed.end + 1 !== parsed.total)) {
+        || (parsed.end < requiredEnd - 1 && parsed.end + 1 !== parsed.total)) {
         await cancelBody(response);
         throw new VodRangeSourceError("range");
       }
       const expectedLength = parsed.end - parsed.start + 1;
-      if (expectedLength > MAX_CACHED_BYTES) {
+      if (expectedLength > this.maxRequestBytes) {
         await cancelBody(response);
         throw new VodRangeSourceError("size");
       }
       const bytes = await Promise.race([readBoundedBody(response, expectedLength), cancelled]);
       this.assertUsable();
+      this.downloadedBytes += bytes.byteLength;
       return { start: parsed.start, bytes, total: parsed.total };
     } catch (error) {
       if (error instanceof VodRangeSourceError || error instanceof VodRangeSourceAbortedError) throw error;
@@ -238,10 +312,12 @@ async function readBoundedBody(response: Response, expectedLength: number): Prom
       if (done) { completed = true; break; }
       if (!value) continue;
       received += value.byteLength;
-      if (received > expectedLength || received > MAX_CACHED_BYTES) throw new VodRangeSourceError("range");
+      // `expectedLength` was already checked against this source's request limit.
+      if (received > expectedLength) throw new VodRangeSourceError("range");
       chunks.push(value);
     }
-    if (received !== expectedLength) throw new VodRangeSourceError("range");
+    // A body that ends early is a dropped connection, which a retry can recover.
+    if (received !== expectedLength) throw new VodRangeSourceError("request");
     const bytes = new Uint8Array(received);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }

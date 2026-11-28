@@ -13,7 +13,7 @@ export function positiveMetadataNumber(value: unknown): number | undefined {
 
 export function streamInformationRows(info: StreamInformation): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
-  for (const [key, label] of [["videoCodec", "Video codec"], ["audioCodec", "Audio codec"], ["audioLanguage", "Audio language"], ["subtitleLanguage", "Subtitle language"], ["subtitleCodec", "Subtitle codec"]] as const) {
+  for (const [key, label] of [["videoCodec", "Video codec"], ["audioCodec", "Audio codec"], ["audioLanguage", "Audio language"], ["subtitleLanguage", "Subtitle language"], ["subtitleCodec", "Subtitle codec"], ["playbackEngine", "Buffering"], ["appBufferFallbackReason", "App buffer fallback reason"]] as const) {
     const value = technicalToken(info[key]);
     if (value || key === "videoCodec" || key === "audioCodec") rows.push([label, value ?? "Unavailable"]);
   }
@@ -22,6 +22,7 @@ export function streamInformationRows(info: StreamInformation): Array<[string, s
     ["streamBitrate", "Rendition bitrate", 1000, " kb/s"],
     ["audioBitrate", "Audio bitrate", 1000, " kb/s"], ["audioChannels", "Audio channels", 1, ""],
     ["audioSampleRate", "Audio sample rate", 1000, " kHz"], ["bufferedSeconds", "Buffered ahead", 1, " s"],
+    ["appDownloadBitrate", "App download speed", 1_000_000, " Mb/s"], ["sourceAverageBitrate", "Average bitrate", 1_000_000, " Mb/s"],
     ["decodedFrames", "Total video frames", 1, ""], ["droppedFrames", "Dropped frames", 1, ""],
   ] as const) {
     const value = info[key];

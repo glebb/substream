@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BufferSource, BufferTarget, EncodedAudioPacketSource, EncodedVideoPacketSource, EncodedPacketSink, Input, MkvOutputFormat, Output, MATROSKA, MP4 } from "mediabunny";
-import { installVodRemuxWorker, vodRemuxAacBitrate, type VodRemuxWorkerScope } from "./vod-remux-engine.ts";
+import { BufferSource, BufferTarget, EncodedAudioPacketSource, EncodedVideoPacketSource, EncodedPacketSink, Input, MkvOutputFormat, Mp4OutputFormat, Output, MATROSKA, MP4 } from "mediabunny";
+import { containsDolbyVisionConfiguration, installVodRemuxWorker, vodRemuxAacBitrate, type VodRemuxWorkerScope } from "./vod-remux-engine.ts";
 import type { VodRemuxWorkerRequest, VodRemuxWorkerResponse } from "./vod-remux-protocol.ts";
 
 const syntheticMkv = new Uint8Array(readFileSync(fileURLToPath(new URL("./__fixtures__/vod-remux-synthetic.mkv", import.meta.url))));
@@ -46,7 +46,7 @@ describe("VOD remux worker", () => {
     worker.send({ type: "start", url: "https://media.synthetic.invalid/movie.mkv?token=synthetic-secret", startSeconds: 0 });
     await worker.waitFor(message => message.type === "chunk");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(worker.messages.filter(message => message.type === "progress")).toEqual([{ type: "progress", phase: "waiting" }]);
+    expect(worker.messages.filter(message => message.type === "progress")).toEqual([{ type: "progress", phase: "waiting", downloadedBytes: expect.any(Number) }]);
     expect(JSON.stringify(worker.messages)).not.toContain("synthetic-secret");
     worker.send({ type: "dispose" });
     await vi.advanceTimersByTimeAsync(3000);
@@ -237,6 +237,93 @@ describe("VOD remux worker", () => {
     expect(worker.messages).toEqual([{ type: "error", reason: "invalid-media" }]);
   });
 
+  it("re-fragments a progressive MP4 provider file for the app buffer", async () => {
+    const mp4 = await syntheticProgressiveMp4();
+    const requested = serveRanges(mp4);
+    const worker = new SyntheticWorkerScope();
+    installVodRemuxWorker(worker);
+    worker.send({ type: "start", url: "https://media.synthetic.invalid/movie.mp4?token=synthetic-secret", startSeconds: 0, supportedAudioCodecs: ["aac"], rejectDolbyVision: true, allowAudioConversion: false });
+    await worker.waitFor((message) => message.type === "end" || message.type === "error");
+    expect(worker.messages.find((message) => message.type === "error")).toBeUndefined();
+    expect(worker.messages.find((message) => message.type === "metadata")).toMatchObject({ mimeType: expect.stringMatching(/^video\/mp4; codecs="avc1\.[0-9a-f]{6},mp4a\.40\.\d+"$/i), audioProcessing: "copy" });
+    const chunks = worker.messages.flatMap((message) => message.type === "chunk" ? [new Uint8Array(message.buffer)] : []);
+    const output = new Input({ formats: [MP4], source: new BufferSource(concat(chunks)) });
+    expect(await (await output.getPrimaryVideoTrack())!.getCodec()).toBe("avc");
+    output.dispose();
+    expect(JSON.stringify(worker.messages)).not.toContain("synthetic-secret");
+    expect(new Set(requested)).toEqual(new Set(["https://media.synthetic.invalid/movie.mp4?token=synthetic-secret"]));
+    expect(worker.messages.find((message) => message.type === "metadata")).toMatchObject({ sourceBytes: mp4.length });
+    worker.send({ type: "dispose" });
+  });
+
+  it("emits separate video-only and audio-only fragmented MP4 streams in split-track mode", async () => {
+    const bytes = new Uint8Array(readFileSync(fileURLToPath(new URL("./__fixtures__/vod-remux-mixed-audio.mkv", import.meta.url))));
+    serveRanges(bytes);
+    const worker = new SyntheticWorkerScope();
+    installVodRemuxWorker(worker);
+    worker.send({ type: "start", url: "https://media.synthetic.invalid/mixed.mkv", startSeconds: 0, supportedAudioCodecs: ["ac3", "eac3", "aac"], allowAudioConversion: false, splitTracks: true });
+    await worker.waitFor((message) => message.type === "end" || message.type === "error");
+    expect(worker.messages.find((message) => message.type === "error")).toBeUndefined();
+    const metadata = worker.messages.find((message) => message.type === "metadata") as Extract<VodRemuxWorkerResponse, { type: "metadata" }>;
+    expect(metadata.mimeType).toMatch(/^video\/mp4; codecs="avc1\.[0-9a-f]{6}"$/i);
+    expect(metadata.audioMimeType).toBe('audio/mp4; codecs="ac-3"');
+    const chunks = worker.messages.filter((message): message is Extract<VodRemuxWorkerResponse, { type: "chunk" }> => message.type === "chunk");
+    const videoStream = new Input({ formats: [MP4], source: new BufferSource(concat(chunks.filter((chunk) => !chunk.track).map((chunk) => new Uint8Array(chunk.buffer)))) });
+    const audioStream = new Input({ formats: [MP4], source: new BufferSource(concat(chunks.filter((chunk) => chunk.track === "audio").map((chunk) => new Uint8Array(chunk.buffer)))) });
+    expect(await videoStream.getAudioTracks()).toHaveLength(0);
+    expect(await (await videoStream.getPrimaryVideoTrack())!.getCodec()).toBe("avc");
+    expect(await audioStream.getVideoTracks()).toHaveLength(0);
+    expect(await (await audioStream.getPrimaryAudioTrack())!.getCodec()).toBe("ac3");
+    videoStream.dispose();
+    audioStream.dispose();
+    worker.send({ type: "dispose" });
+  });
+
+  it("rejects a Matroska Dolby Vision header before parsing when asked, so the caller can play natively", async () => {
+    // EBML magic, then a BlockAddIDType (0x41E7) carrying the dvcC FourCC.
+    const header = new Uint8Array(4096);
+    header.set([0x1a, 0x45, 0xdf, 0xa3, 0x41, 0xe7, 0x84, 0x64, 0x76, 0x63, 0x43]);
+    const requested = serveRanges(header);
+    const worker = new SyntheticWorkerScope();
+    installVodRemuxWorker(worker);
+    const url = "https://media.synthetic.invalid/dv.mkv?token=synthetic-secret";
+    worker.send({ type: "start", url, startSeconds: 0, rejectDolbyVision: true });
+    await worker.waitFor((message) => message.type === "error");
+    expect(worker.messages).toEqual([{ type: "error", reason: "unsupported-video" }]);
+    // The header probe is one direct request to the provider URL itself.
+    expect(requested).toEqual([url]);
+    worker.send({ type: "dispose" });
+  });
+
+  it("detects Dolby Vision configuration only in container headers", () => {
+    const ebml = [0x1a, 0x45, 0xdf, 0xa3];
+    const cluster = [0x1f, 0x43, 0xb6, 0x75];
+    const fourCc = (value: string) => [...value].map((char) => char.charCodeAt(0));
+    expect(containsDolbyVisionConfiguration(new Uint8Array([...ebml, 0, ...fourCc("dvcC"), ...cluster]))).toBe(true);
+    expect(containsDolbyVisionConfiguration(new Uint8Array([...ebml, 0, ...fourCc("dvvC")]))).toBe(true);
+    // Media bytes after the first cluster are not track configuration.
+    expect(containsDolbyVisionConfiguration(new Uint8Array([...ebml, 0, ...cluster, ...fourCc("dvcC")]))).toBe(false);
+    expect(containsDolbyVisionConfiguration(new Uint8Array([...ebml, 0, ...fourCc("dvh1"), ...cluster]))).toBe(false);
+    expect(containsDolbyVisionConfiguration(new Uint8Array([0, 0, 0, 24, ...fourCc("ftyp"), ...fourCc("dvh1")]))).toBe(true);
+    expect(containsDolbyVisionConfiguration(new Uint8Array([0, 0, 0, 24, ...fourCc("ftyp"), ...fourCc("isom")]))).toBe(false);
+    expect(containsDolbyVisionConfiguration(syntheticMkv)).toBe(false);
+  });
+
+  it("keeps unsupported Dolby audio an error instead of converting it when conversion is disallowed", async () => {
+    const bytes = new Uint8Array(readFileSync(fileURLToPath(new URL("./__fixtures__/vod-remux-mixed-audio.mkv", import.meta.url))));
+    const original = new Input({ formats: [MATROSKA], source: new BufferSource(bytes) });
+    const primary = (await original.getPrimaryAudioTrack())!;
+    expect(await primary.getCodec()).toBe("ac3");
+    serveRanges(bytes);
+    const worker = new SyntheticWorkerScope();
+    installVodRemuxWorker(worker);
+    worker.send({ type: "start", url: "https://media.synthetic.invalid/mixed.mkv", startSeconds: 0, supportedAudioCodecs: ["aac"], audioTrackId: primary.id, allowAudioConversion: false });
+    await worker.waitFor((message) => message.type === "error" || message.type === "metadata");
+    expect(worker.messages).toEqual([{ type: "error", reason: "unsupported-audio", audioCodec: "AC3" }]);
+    original.dispose();
+    worker.send({ type: "dispose" });
+  });
+
   it("sizes the AAC bitrate for multichannel Dolby without lowering stereo", () => {
     expect(vodRemuxAacBitrate(1)).toBe(192_000);
     expect(vodRemuxAacBitrate(2)).toBe(192_000);
@@ -317,6 +404,40 @@ class SyntheticWorkerScope implements VodRemuxWorkerScope {
     if (existing) return Promise.resolve();
     return new Promise((resolve) => this.waiters.push({ predicate, resolve }));
   }
+}
+
+/** Serves byte ranges and returns every requested URL, so tests can assert destinations. */
+function serveRanges(bytes: Uint8Array): string[] {
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    requested.push(String(input instanceof Request ? input.url : input));
+    const match = new Headers(init?.headers).get("Range")!.match(/^bytes=(\d+)-(\d+)$/)!;
+    const start = Number(match[1]);
+    const end = Math.min(Number(match[2]) + 1, bytes.length);
+    return new Response(bytes.slice(start, end), { status: 206, headers: { "Content-Range": `bytes ${start}-${end - 1}/${bytes.length}` } });
+  });
+  return requested;
+}
+
+/** Copies the synthetic MKV's packets into a progressive (non-fragmented) MP4. */
+async function syntheticProgressiveMp4(): Promise<Uint8Array> {
+  const input = new Input({ formats: [MATROSKA], source: new BufferSource(syntheticMkv) });
+  const videoTrack = (await input.getPrimaryVideoTrack())!;
+  const audioTrack = (await input.getPrimaryAudioTrack())!;
+  const videoConfig = (await videoTrack.getDecoderConfig())!;
+  const audioConfig = (await audioTrack.getDecoderConfig())!;
+  const target = new BufferTarget();
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target });
+  const video = new EncodedVideoPacketSource("avc");
+  const audio = new EncodedAudioPacketSource("aac");
+  output.addVideoTrack(video, { decoderConfig: videoConfig });
+  output.addAudioTrack(audio, { decoderConfig: audioConfig });
+  await output.start();
+  for await (const packet of new EncodedPacketSink(videoTrack).packets()) await video.add(packet, { decoderConfig: videoConfig });
+  for await (const packet of new EncodedPacketSink(audioTrack).packets()) await audio.add(packet, { decoderConfig: audioConfig });
+  await output.finalize();
+  input.dispose();
+  return new Uint8Array(target.buffer!);
 }
 
 function concat(chunks: Uint8Array[]): Uint8Array {

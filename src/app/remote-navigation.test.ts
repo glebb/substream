@@ -38,6 +38,10 @@ describe("remote dashboard navigation", () => {
       "back", "companion-url", "companion-start", "relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove",
       "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit", "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
     ]);
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, vodBufferingControlsVisible: true })).toEqual([
+      "back", "companion-url", "companion-start", "ui-language", "playlist", "live-countries-edit", "vod-buffering", "subtitle-language", "api-key-edit",
+      "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
+    ]);
     expect(settingsControlOrder({ confirmationOpen: true, apiKeyEditorOpen: true, hasSubtitleKey: true })).toEqual([
       "confirm-cancel", "confirm-confirm",
     ]);

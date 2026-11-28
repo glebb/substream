@@ -6,6 +6,14 @@ describe("stream information", () => {
     expect(streamInformationRows({})).toContainEqual(["Audio tracks", "Unavailable"]);
     expect(streamInformationRows({ subtitleTrackCount: 0 })).toContainEqual(["Embedded subtitle tracks", "0"]);
   });
+  it("shows the buffering engine and the longest app-buffer fallback reason as separate rows", () => {
+    const rows = streamInformationRows({ playbackEngine: "TV player (fallback)", appBufferFallbackReason: "browser-unsupported hvc1-abc ec-3-xyz1" });
+    expect(rows).toContainEqual(["Buffering", "TV player (fallback)"]);
+    expect(rows).toContainEqual(["App buffer fallback reason", "browser-unsupported hvc1-abc ec-3-xyz1"]);
+    const speeds = streamInformationRows({ appDownloadBitrate: 42_370_000, sourceAverageBitrate: 9_800_000 });
+    expect(speeds).toContainEqual(["App download speed", "42.37 Mb/s"]);
+    expect(speeds).toContainEqual(["Average bitrate", "9.8 Mb/s"]);
+  });
   it("formats technical units and ignores invalid numeric metadata", () => {
     const rows = streamInformationRows({ frameRate: 29.97, audioSampleRate: 48000, videoBitrate: 5000000, droppedFrames: 0, audioChannels: NaN });
     expect(rows).toContainEqual(["Frame rate", "29.97 fps"]);
