@@ -201,10 +201,12 @@ export function installVodRemuxWorker(scope: VodRemuxWorkerScope): void {
           activeReads += active ? 1 : -1;
         }),
         dispose: () => source?.dispose(),
-        // Network prefetch grows to 8 MiB. A smaller parser cache evicts
-        // prefetched bytes before interleaved audio/video clusters consume them.
+        // Keep parser prefetch to small padding. The "network" profile grows
+        // its read regions well past this cache, so prefetched bytes were
+        // evicted before use and downloaded again (about 2x the file).
+        // Sequential read-ahead belongs to the range source instead.
         maxCacheSize: Math.max(SOURCE_CACHE_BYTES, rangeBytes * 2),
-        prefetchProfile: "network",
+        prefetchProfile: "fileSystem",
         handleUnhandledError: reportFailure,
       });
     }

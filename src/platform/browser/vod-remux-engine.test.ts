@@ -53,7 +53,10 @@ describe("VOD remux worker", () => {
     expect(worker.messages.filter(message => message.type === "progress")).toHaveLength(1);
   });
 
-  it("keeps network read-ahead cached across interleaved clusters instead of downloading it again", async () => {
+  it.each([
+    ["default", {}],
+    ["LG app buffer", { splitTracks: true, rangeRequestBytes: 4 * 1024 * 1024, supportedAudioCodecs: ["aac" as const] }],
+  ])("downloads each byte about once across interleaved clusters (%s)", async (_label, options) => {
     const template = new Input({ formats: [MATROSKA], source: new BufferSource(syntheticMkv) });
     const videoTrack = (await template.getPrimaryVideoTrack())!;
     const audioTrack = (await template.getPrimaryAudioTrack())!;
@@ -97,12 +100,12 @@ describe("VOD remux worker", () => {
     });
     const worker = new SyntheticWorkerScope();
     installVodRemuxWorker(worker);
-    worker.send({ type: "start", url: provider, startSeconds: 0 });
+    worker.send({ type: "start", url: provider, startSeconds: 0, ...options });
     await worker.waitFor(message => message.type === "end" || message.type === "error");
     expect(worker.messages.at(-1)).toEqual({ type: "end" });
-    // Budget for index/header reads while preventing the old ~3x download
-    // amplification. Keep the cache bounded rather than retaining the file.
-    expect(downloaded).toBeLessThan(bytes.length * 1.5);
+    // Budget for index/header reads. Parser prefetch beyond its bounded cache
+    // used to download about twice the file on long titles.
+    expect(downloaded).toBeLessThan(bytes.length * 1.1);
     expect(JSON.stringify(worker.messages.filter(message => message.type !== "chunk"))).not.toContain("synthetic-private");
   }, 15_000);
 

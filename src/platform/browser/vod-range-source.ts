@@ -36,7 +36,12 @@ type CacheEntry = { start: number; end: number; bytes: Uint8Array };
 /** Reads bounded byte ranges directly from a provider URL without exposing request errors or URLs. */
 export class VodRangeSource {
   private readonly request: RangeRequest;
-  private cache: CacheEntry | undefined;
+  /**
+   * Two most recent responses, newest first. A one-off read elsewhere (the
+   * index at the end of the file, a header probe) must not evict the
+   * sequential read position and force it to be downloaded again.
+   */
+  private caches: CacheEntry[] = [];
   private size?: number;
   private disposed = false;
   private activeController: AbortController | undefined;
@@ -92,13 +97,15 @@ export class VodRangeSource {
         if (start >= this.size) return new Uint8Array(0);
         end = Math.min(end, this.size);
       }
-      const cached = this.cache;
-      if (cached && start >= cached.start && end <= cached.end) {
-        return cached.bytes.slice(start - cached.start, end - cached.start);
+      const hit = this.caches.find((entry) => start >= entry.start && end <= entry.end);
+      if (hit) {
+        this.remember(hit);
+        return hit.bytes.slice(start - hit.start, end - hit.start);
       }
 
-      // A read that starts inside the cache fetches only the missing tail.
-      const head = cached && start >= cached.start && start < cached.end ? cached.bytes.slice(start - cached.start) : undefined;
+      // A read that starts inside a cached response fetches only the missing tail.
+      const cached = this.caches.find((entry) => start >= entry.start && start < entry.end);
+      const head = cached ? cached.bytes.slice(start - cached.start) : undefined;
       const fetchStart = head ? cached!.end : start;
       // Fewer, larger requests: the provider's per-request latency, not its
       // bandwidth, often limits sequential range reads.
@@ -120,7 +127,7 @@ export class VodRangeSource {
       }
       this.assertUsable();
       this.size = result.total;
-      this.cache = { start: result.start, end: result.start + result.bytes.length, bytes: result.bytes };
+      this.remember({ start: result.start, end: result.start + result.bytes.length, bytes: result.bytes });
       if (head) {
         const tail = result.bytes.slice(0, Math.max(0, Math.min(end, result.start + result.bytes.length) - result.start));
         const joined = new Uint8Array(head.length + tail.length);
@@ -144,6 +151,10 @@ export class VodRangeSource {
     return this.size;
   }
 
+  private remember(entry: CacheEntry): void {
+    this.caches = [entry, ...this.caches.filter((other) => other !== entry)].slice(0, 2);
+  }
+
   /** Waits for a retry delay, ending early with the usual error if disposed or aborted. */
   private pause(milliseconds: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -163,7 +174,7 @@ export class VodRangeSource {
     this.activeController?.abort();
     this.cancelActive?.();
     this.removeExternalAbort();
-    this.cache = undefined;
+    this.caches = [];
   }
 
   private assertUsable(): void {
