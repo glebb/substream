@@ -93,11 +93,19 @@ export async function bundleHelper(outputFile) {
     legalComments: "none",
     logLevel: "warning",
     // The bundled scripts decide from these whether they were started directly;
-    // inside the helper none of them was.
+    // inside the helper none of them was, so they get a place that is no real
+    // file. Windows only accepts a file address with a drive letter.
+    banner: {
+      js: [
+        'const __substreamRoot = process.platform === "win32" ? "C:/substream-tv-helper" : "/substream-tv-helper";',
+        'const __substreamUrl = "file://" + (process.platform === "win32" ? "/" : "") + __substreamRoot + "/bundle.js";',
+        'const __substreamFile = __substreamRoot + "/bundle.js";',
+      ].join("\n"),
+    },
     define: {
-      "import.meta.url": JSON.stringify("file:///substream-tv-helper/bundle.js"),
-      "import.meta.filename": JSON.stringify("/substream-tv-helper/bundle.js"),
-      "import.meta.dirname": JSON.stringify("/substream-tv-helper"),
+      "import.meta.url": "__substreamUrl",
+      "import.meta.filename": "__substreamFile",
+      "import.meta.dirname": "__substreamRoot",
     },
   });
 }

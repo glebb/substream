@@ -204,8 +204,10 @@ describe("obtaining a release", () => {
   });
 
   it("keeps the cache in the platform's cache folder", () => {
-    expect(defaultCacheDirectory("/Users/me", "darwin", {})).toBe("/Users/me/Library/Caches/Substream/tv-helper");
-    expect(defaultCacheDirectory("/home/me", "linux", {})).toBe("/home/me/.cache/substream/tv-helper");
+    // The folders are joined with the separator of the computer running the test.
+    const slashes = (file: string) => file.replaceAll("\\", "/");
+    expect(slashes(defaultCacheDirectory("/Users/me", "darwin", {}))).toBe("/Users/me/Library/Caches/Substream/tv-helper");
+    expect(slashes(defaultCacheDirectory("/home/me", "linux", {}))).toBe("/home/me/.cache/substream/tv-helper");
     expect(defaultCacheDirectory("C:\\Users\\me", "win32", { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" })).toContain("Substream");
   });
 });

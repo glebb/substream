@@ -1,0 +1,2 @@
+# The release key is compared byte for byte with the pinned copy: keep its line endings on Windows too.
+certificates/*.pub text eol=lf
