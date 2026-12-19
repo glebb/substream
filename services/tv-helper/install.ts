@@ -7,17 +7,17 @@
  * sdb receives only the runtime environment allowlist, never app settings.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { installFailure, sdbCandidates } from "../../scripts/launch-tizen-wgt.mjs";
+import { installFailure } from "../../scripts/launch-tizen-wgt.mjs";
 import { createTizenCliEnvironment } from "../../scripts/tizen.mjs";
 import { isIpv4, SDB_PORT } from "./discovery.ts";
 import { SUBSTREAM_APP_ID } from "./pins.ts";
+import { findSdb } from "./sdb.ts";
 
 const REMOTE_DIRECTORY = "/home/owner/share/tmp/sdk_tools/tmp/";
 const REMOTE_PACKAGE = `${REMOTE_DIRECTORY}Substream.wgt`;
 
 export type InstallStep = "connect" | "push" | "uninstall" | "install" | "launch";
-export type InstallFailureReason = "sdb-missing" | "invalid-address" | "connect-failed" | "push-failed" | "author-or-certificate" | "install-failed";
+export type InstallFailureReason = "sdb-missing" | "sdb-cannot-run" | "invalid-address" | "connect-failed" | "push-failed" | "author-or-certificate" | "install-failed";
 
 export class InstallError extends Error {
   readonly reason: InstallFailureReason;
@@ -31,10 +31,6 @@ export class InstallError extends Error {
 
 export type CommandResult = { status: number | null; output: string };
 export type RunCommand = (executable: string, args: readonly string[]) => Promise<CommandResult>;
-
-export function findSdb(): string | undefined {
-  return sdbCandidates().find((candidate) => existsSync(candidate));
-}
 
 export const runCommand: RunCommand = (executable, args) => new Promise((resolve, reject) => {
   const child = spawn(executable, args, { env: createTizenCliEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
@@ -84,7 +80,8 @@ async function install({ ip, file, reinstall, onStep, sdbPath = findSdb(), run =
   if (!isIpv4(ip)) throw new InstallError("invalid-address");
   if (!sdbPath) throw new InstallError("sdb-missing");
   const serial = `${ip}:${SDB_PORT}`;
-  const sdb = (args: readonly string[]) => run(sdbPath, args);
+  // sdb is an Intel program: it cannot start on an Apple Silicon Mac without Rosetta.
+  const sdb = (args: readonly string[]) => run(sdbPath, args).catch(() => { throw new InstallError("sdb-cannot-run"); });
 
   onStep?.("connect");
   // Reuse an existing connection: some sdb builds fail the later push after

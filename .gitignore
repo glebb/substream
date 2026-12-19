@@ -13,6 +13,8 @@ tizen/dist/
 # Signed packages: clean release output and private personal builds
 /tizen/packages/
 /tizen/personal-packages/
+# Standalone TV helper executables (npm run package:tv-helper)
+/services/tv-helper/packages/
 # Former VS Code extension output
 tizen/Debug/
 tizen/.package-variant

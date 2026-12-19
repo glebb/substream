@@ -9,7 +9,7 @@
 // Mode TVs without a Samsung account or DUID. See certificates/README.md.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -293,7 +293,12 @@ export function packageTizen({ personal = false } = {}) {
   }
 }
 
-export function releaseTizen() {
+/**
+ * Publishes the Tizen package and, when `buildHelper` is given, the standalone
+ * TV helper executables it returns. SHA256SUMS lists every file, so the
+ * maintainer's signature over it covers the helper downloads too.
+ */
+export async function releaseTizen({ buildHelper } = {}) {
   const status = capture("git", ["status", "--porcelain"]);
   if (status.status !== 0 || status.stdout.trim()) {
     throw new Error("Commit or stash every change first: a release must match a pushed commit.");
@@ -306,43 +311,54 @@ export function releaseTizen() {
     throw new Error(`No release signing key at ${privateKeyPath()}. See certificates/README.md#release-signing.`);
   }
 
-  const { file, version } = packageTizen({ personal: false });
-  const tag = `v${version}`;
+  // Before the builds, which take minutes.
+  const tag = `v${JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version}`;
   if (capture("gh", ["release", "view", tag]).status === 0) {
     throw new Error(`Release ${tag} already exists. Raise the version in package.json for a new release.`);
   }
+
+  const { file, version } = packageTizen({ personal: false });
   const sums = path.join(path.dirname(file), "SHA256SUMS");
+  const helpers = buildHelper ? await buildHelper() : [];
+  for (const helper of helpers) appendFileSync(sums, checksumLine(helper, readFileSync(helper)));
   const signature = signReleaseSums(sums, tag);
   const notes = [
     "Ready-signed Substream package for Samsung Tizen TVs (Tizen 3.0 and later).",
     "",
     "Signed with the public Substream community author and the Tizen SDK's public distributor: no Samsung certificate is needed, but the TV must be in Developer Mode.",
-    "Installation: https://github.com/glebb/substream/blob/main/tizen/README.md",
+    ...(helpers.length ? [
+      "",
+      "Easiest installation: download substream-tv-helper for your computer (macOS, Windows or Linux). It finds the TV, downloads and checks this package, installs it and sends your settings to the TV. It needs neither Node.js nor Tizen Studio.",
+      "The helper executables are not signed with an Apple or Microsoft certificate, so macOS and Windows ask before the first run: https://github.com/glebb/substream/blob/main/services/tv-helper/README.md",
+    ] : []),
+    "Manual installation: https://github.com/glebb/substream/blob/main/tizen/README.md",
     "",
     "Check the download with SHA256SUMS. SHA256SUMS.sig is the maintainer's Ed25519 signature over it and this tag; the public key is certificates/substream-release-signing.pub, and the companion installer refuses releases without a valid signature.",
     "This is a clean build: it contains no playlist, API keys or companion address.",
   ].join("\n");
   run("gh", [
-    "release", "create", tag, file, sums, signature,
+    "release", "create", tag, file, sums, signature, ...helpers,
     "--target", head, "--title", `Substream ${version}`, "--notes", notes, "--prerelease",
   ]);
 }
 
-function main(args) {
+async function main(args) {
   const [command, ...rest] = args;
   const personal = rest.includes("--personal");
   const unknown = rest.filter((argument) => argument !== "--personal");
   if (unknown.length || (command === "release" && personal)) throw new Error("Usage: node scripts/tizen.mjs <package [--personal]|release>");
   if (command === "package") packageTizen({ personal });
-  else if (command === "release") releaseTizen();
+  else if (command === "release") {
+    // Loaded only here: the TV helper bundles this file, and must not pull in its own build tools.
+    const { buildTvHelper } = await import(new URL("./build-tv-helper.mjs", import.meta.url).href);
+    await releaseTizen({ buildHelper: buildTvHelper });
+  }
   else throw new Error("Usage: node scripts/tizen.mjs <package [--personal]|release>");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
+  main(process.argv.slice(2)).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
-  }
+  });
 }

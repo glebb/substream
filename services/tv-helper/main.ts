@@ -6,19 +6,24 @@
  *   npm run tv-helper -- --no-open             only print its address
  *   npm run tv-helper -- --port 8795           use a fixed local port
  *   npm run tv-helper -- --package <file.wgt>  also offer a locally built package
+ *   npm run tv-helper -- --self-test           check that the helper works on this computer, then exit
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { runCommand } from "./install.ts";
+import { ensureSdb } from "./sdb.ts";
 import { createHelperServer } from "./server.ts";
 
-export function parseArguments(args: readonly string[]): { port: number; open: boolean; localPackage?: string } {
+export function parseArguments(args: readonly string[]): { port: number; open: boolean; localPackage?: string; selfTest?: true } {
   let port = 0;
   let open = true;
+  let selfTest = false;
   let localPackage: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--no-open") open = false;
+    else if (argument === "--self-test") selfTest = true;
     else if (argument === "--port") {
       port = Number(args[++index]);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port needs a number from 1 to 65535.");
@@ -26,9 +31,9 @@ export function parseArguments(args: readonly string[]): { port: number; open: b
       const file = args[++index];
       if (!file || !existsSync(file)) throw new Error("--package needs an existing .wgt file.");
       localPackage = path.resolve(file);
-    } else throw new Error(`Unknown option ${argument}. Options: --port <n>, --package <file.wgt>, --no-open.`);
+    } else throw new Error(`Unknown option ${argument}. Options: --port <n>, --package <file.wgt>, --no-open, --self-test.`);
   }
-  return localPackage ? { port, open, localPackage } : { port, open };
+  return { port, open, ...(localPackage ? { localPackage } : {}), ...(selfTest ? { selfTest: true as const } : {}) };
 }
 
 function openInBrowser(url: string) {
@@ -40,8 +45,50 @@ function openInBrowser(url: string) {
   child.unref();
 }
 
-async function main() {
+/**
+ * Checks the parts that differ between computers: that the helper's page is
+ * served, and that Samsung's sdb is there (downloading it when it is not) and
+ * starts. It contacts no TV. Used after building the standalone executables.
+ */
+export async function selfTest(write: (line: string) => void = (line) => { process.stdout.write(`${line}\n`); }): Promise<boolean> {
+  let passed = true;
+  const check = (name: string, ok: boolean, detail: string) => {
+    if (!ok) passed = false;
+    write(`${ok ? "ok  " : "FAIL"} ${name}: ${detail}`);
+  };
+  const { server } = createHelperServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    const page = await (await fetch(`http://127.0.0.1:${address && typeof address === "object" ? address.port : 0}/`)).text();
+    check("page", page.includes("<title>Substream TV helper</title>"), `${page.length} characters served on 127.0.0.1`);
+  } catch {
+    check("page", false, "the helper's page could not be served");
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+  try {
+    const sdb = await ensureSdb();
+    const version = await runCommand(sdb, ["version"]);
+    const line = version.output.trim().split(/\r?\n/)[0] ?? "";
+    check("sdb", version.status === 0 && /Smart Development Bridge/i.test(line), `${line || "no output"} (${sdb})`);
+  } catch (error) {
+    check("sdb", false, error instanceof Error ? error.message : "could not be started");
+  }
+  write(passed ? "The helper works on this computer." : "The helper does not work on this computer yet.");
+  return passed;
+}
+
+export async function main() {
   const options = parseArguments(process.argv.slice(2));
+  if (options.selfTest) {
+    process.exitCode = await selfTest() ? 0 : 1;
+    return;
+  }
   const { server, stopHandoff } = createHelperServer(options.localPackage ? { localPackage: options.localPackage } : {});
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

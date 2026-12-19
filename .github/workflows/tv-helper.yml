@@ -1,0 +1,57 @@
+# Builds the standalone TV helper on each system it is published for and runs
+# its self-test there: the page is served, Samsung's sdb is downloaded from
+# Tizen's server, checked and started. No TV is contacted.
+name: TV helper
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "services/tv-helper/**"
+      - "scripts/build-tv-helper.mjs"
+      - "scripts/launch-tizen-wgt.mjs"
+      - "scripts/tizen.mjs"
+      - "src/core/settings-handoff.ts"
+      - "src/application/settings-file.ts"
+      - "package-lock.json"
+      - ".github/workflows/tv-helper.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: windows-x64, asset: substream-tv-helper-windows-x64.exe }
+          - { os: ubuntu-latest, target: linux-x64, asset: substream-tv-helper-linux-x64.tar.gz }
+          - { os: macos-latest, target: macos-arm64, asset: substream-tv-helper-macos-arm64.zip }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Helper tests
+        run: npx vitest run services/tv-helper scripts/build-tv-helper.test.mjs
+      - name: Build the executable for this system
+        run: node scripts/build-tv-helper.mjs ${{ matrix.target }}
+      - name: Unpack it as a user would
+        working-directory: services/tv-helper/packages
+        run: |
+          case "${{ matrix.asset }}" in
+            *.zip) unzip -q "${{ matrix.asset }}" ;;
+            *.tar.gz) tar -xzf "${{ matrix.asset }}" ;;
+            *.exe) cp "${{ matrix.asset }}" substream-tv-helper.exe ;;
+          esac
+      - name: Self-test
+        working-directory: services/tv-helper/packages
+        run: ./substream-tv-helper --self-test

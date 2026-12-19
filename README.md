@@ -23,7 +23,11 @@ The UI and navigation are shared across platforms. Runtime ports select browser,
 
 ## Samsung Tizen TV
 
-One ready-signed package, `Substream.wgt`, serves Tizen 3.0 (2017) and later TVs. Download it from the [latest release](https://github.com/glebb/substream/releases); no Samsung certificate or build is needed. Installing needs a computer on the same network as the TV and about 15 minutes the first time:
+One ready-signed package, `Substream.wgt`, serves Tizen 3.0 (2017) and later TVs. Download it from the [latest release](https://github.com/glebb/substream/releases); no Samsung certificate or build is needed. Installing needs a computer on the same network as the TV.
+
+**With the TV helper:** download `substream-tv-helper` for your computer from the same release and start it. It finds the TV, shows how to switch on Developer Mode, downloads and checks the package, installs it, and can send your playlist address and API keys to the TV. It needs neither Node.js nor Tizen Studio. See the [TV helper](services/tv-helper/README.md#getting-it).
+
+**By hand,** about 15 minutes the first time:
 
 1. Install [Tizen Studio with CLI](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html).
 2. On the TV, open **Apps**, enter **1 2 3 4 5**, switch **Developer mode** on with the computer's address as Host PC IP, then restart the TV by holding the power button.
@@ -113,7 +117,8 @@ The hosted web app uses temporary IP-bound access links created from the indepen
 | `npm run package:tizen` | Clean, ready-signed `tizen/packages/Substream.wgt` and `SHA256SUMS` (needs Tizen Studio CLI) |
 | `npm run package:tizen:personal` | Private signed Tizen package with `.env` defaults |
 | `npm run launch:tizen -- TV_IP` | Install and launch the signed Tizen package; `--personal`, `--reinstall` |
-| `npm run release:tizen` | Build the clean Tizen package and publish it as a GitHub prerelease |
+| `npm run release:tizen` | Build the clean Tizen package and the standalone TV helper, and publish them as a GitHub prerelease |
+| `npm run package:tv-helper` | Build the standalone TV helper executables (macOS only) |
 | `npm run build:webos` / `npm run package:webos` | Clean LG payload / installable `.ipk` |
 | `npm run build:android:web` | Build and audit clean Android WebView assets |
 | `npm run package:android` | Build assets and create Android debug APK |

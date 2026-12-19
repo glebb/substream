@@ -9,13 +9,15 @@
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { getAsset, isSea } from "node:sea";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverTvs, installReadiness, isIpv4, localIpv4Networks, probeTv, type TvInfo } from "./discovery.ts";
 import { HandoffError, HandoffService } from "./handoff.ts";
 import { parseSettingsFile, SETTINGS_FILE_MAX_BYTES } from "../../src/application/settings-file.ts";
-import { findSdb, InstallError, installPackage, type InstallStep } from "./install.ts";
+import { InstallError, installPackage, type InstallStep } from "./install.ts";
+import { ensureSdb, findSdb, sdbDownloadable, SdbError } from "./sdb.ts";
 import {
   fetchLatestRelease,
   obtainRelease,
@@ -26,14 +28,18 @@ import {
   type VerifiedPackage,
 } from "./release.ts";
 
-const uiFile = path.join(path.dirname(fileURLToPath(import.meta.url)), "ui.html");
+/** The page: an asset inside the standalone helper, a file beside this one otherwise. */
+function readUi(): string {
+  if (isSea()) return getAsset("ui.html", "utf8");
+  return readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "ui.html"), "utf8");
+}
 const MAX_BODY_BYTES = 80 * 1024;
 
 export type JobState = {
   id: string;
   ip: string;
   status: "running" | "done" | "failed";
-  step?: InstallStep | "download";
+  step?: InstallStep | "download" | "sdb";
   version?: string;
   source?: VerifiedPackage["source"];
   launched?: boolean;
@@ -48,6 +54,10 @@ export type HelperDependencies = {
   obtain: typeof obtainRelease;
   install: typeof installPackage;
   sdbPath: () => string | undefined;
+  /** Whether the helper can download sdb itself when this computer has none. */
+  sdbDownloadable: () => boolean;
+  /** The path of a usable sdb, downloaded first when needed. */
+  ensureSdb: () => Promise<string>;
   localAddresses: () => string[];
   handoff: Pick<HandoffService, "view" | "start" | "stop" | "approve" | "decline">;
 };
@@ -58,7 +68,9 @@ const defaults: Omit<HelperDependencies, "handoff"> = {
   latestRelease: fetchLatestRelease,
   obtain: obtainRelease,
   install: installPackage,
-  sdbPath: findSdb,
+  sdbPath: () => findSdb(),
+  sdbDownloadable: () => sdbDownloadable(),
+  ensureSdb: () => ensureSdb(),
   localAddresses: () => localIpv4Networks().map((network) => network.address),
 };
 
@@ -130,6 +142,7 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
   function state() {
     return {
       sdb: Boolean(deps.sdbPath()),
+      sdbDownloadable: deps.sdbDownloadable(),
       localAddresses: deps.localAddresses(),
       localPackage: Boolean(options.localPackage),
       tvs: [...tvs.values()].map(tvView),
@@ -154,7 +167,9 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
       }
       job.version = verified.version;
       job.source = verified.source;
-      const result = await deps.install({ ip: job.ip, file: verified.file, reinstall, onStep: (step) => { job.step = step; } });
+      job.step = "sdb";
+      const sdbPath = await deps.ensureSdb();
+      const result = await deps.install({ ip: job.ip, file: verified.file, reinstall, sdbPath, onStep: (step) => { job.step = step; } });
       job.launched = result.launched;
       job.status = "done";
     } catch (error) {
@@ -162,7 +177,7 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
       if (error instanceof InstallError) {
         job.error = error.reason;
         if (error.code !== undefined) job.errorCode = error.code;
-      } else if (error instanceof ReleaseError || error instanceof HttpError) {
+      } else if (error instanceof ReleaseError || error instanceof HttpError || error instanceof SdbError) {
         job.error = error.code;
       } else {
         // Never echo arbitrary error text: it could carry paths or addresses.
@@ -245,7 +260,7 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
       return;
     }
     if (request.method === "GET" && url.pathname === "/") {
-      const html = readFileSync(uiFile, "utf8").replace("__HELPER_TOKEN__", token);
+      const html = readUi().replace("__HELPER_TOKEN__", token);
       response.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",

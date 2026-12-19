@@ -28,6 +28,8 @@ async function start(dependencies: Partial<HelperDependencies> = {}) {
         return { launched: true, output: "" };
       },
       sdbPath: () => "/sdk/sdb",
+      sdbDownloadable: () => true,
+      ensureSdb: async () => "/sdk/sdb",
       localAddresses: () => ["192.0.2.20"],
       ...dependencies,
     },

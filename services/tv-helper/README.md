@@ -2,6 +2,26 @@
 
 A small local app that finds Samsung TVs on this network, downloads the latest signed Substream release from GitHub, verifies it and installs it on a TV in Developer Mode. It can then send the playlist address and API keys to Substream on the TV, so they don't have to be typed with the remote.
 
+## Getting it
+
+Download `substream-tv-helper` for your computer from the [latest release](https://github.com/glebb/substream/releases) and start it; it opens in the browser. It needs neither Node.js nor Tizen Studio.
+
+| Computer | Download | Start |
+| --- | --- | --- |
+| Mac with Apple Silicon | `substream-tv-helper-macos-arm64.zip` | Unzip, then double-click `substream-tv-helper` |
+| Mac with Intel | `substream-tv-helper-macos-x64.zip` | Unzip, then double-click `substream-tv-helper` |
+| Windows | `substream-tv-helper-windows-x64.exe` | Double-click it |
+| Linux (x64) | `substream-tv-helper-linux-x64.tar.gz` | `tar -xzf` it, then run `./substream-tv-helper` |
+
+The executables are not signed with an Apple or Microsoft certificate, so the system asks before the first run:
+
+- **macOS** says the app could not be verified. Open System Settings → Privacy & Security, scroll to the message about `substream-tv-helper` and choose **Open Anyway**. On Apple Silicon the first install also needs Rosetta, because Samsung builds `sdb` for Intel only: run `softwareupdate --install-rosetta` in Terminal if the helper says `sdb` could not be started.
+- **Windows** shows "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+To check a download first, compare its SHA-256 with the release's `SHA256SUMS`; `SHA256SUMS.sig` is the maintainer's signature over that file (see [release signing](../../certificates/README.md#release-signing)).
+
+From a clone of this repository the helper runs without a build:
+
 ```sh
 npm run tv-helper                             # opens the helper in the browser
 npm run tv-helper -- --no-open --port 8795    # fixed port, print the address only
@@ -12,7 +32,7 @@ The helper's page listens on `127.0.0.1` only. While a settings handoff is open 
 
 ## What it needs
 
-- **Samsung's `sdb`.** It's found the same way as `npm run launch:tizen` (`SDB`, Tizen Studio, or the VS Code extension's copy). Bundling `sdb`, so that Tizen Studio isn't required, is planned.
+- **Samsung's `sdb`.** An `sdb` already on the computer is used first, found the same way as `npm run launch:tizen` (`SDB`, Tizen Studio, or the VS Code extension's copy). Without one, the first install downloads Samsung's own `sdb` package (version 4.2.36, about 2 MB) from `download.tizen.org`, checks it against a SHA-256 pinned in [`sdb.ts`](sdb.ts), and keeps only the `sdb` executable in the helper's cache folder. The helper fetches it from Samsung instead of carrying it, because the package includes no licence text that would allow passing it on. Samsung publishes `sdb` for macOS, Windows and x64 Linux only.
 - **Developer Mode on the TV, trusting this computer.** On the TV: Apps → 1 2 3 4 5, Developer mode On, Host PC IP = this computer's address, then restart the TV fully. The helper reads the TV's Developer Mode state and Host PC address when the TV reports them. It shows these steps with this computer's address filled in.
 - **Internet access to GitHub** for releases. It makes unauthenticated API requests, limited to 60 per hour per network.
 
@@ -60,7 +80,15 @@ On 2026-12-19, on a Tizen 3 (UE75MU8005) and a Tizen 6 (QE65Q70AATXXH) TV:
 
 A helper started by the Claude desktop app's preview launcher found no TVs, while the same build started from a terminal found both. This is most likely macOS Local Network permission for that launcher; run the helper from a terminal.
 
+## Building the standalone helper
+
+`npm run package:tv-helper` writes the four downloads to `services/tv-helper/packages/` (ignored by Git); `npm run release:tizen` builds them too, lists them in `SHA256SUMS` before signing it, and uploads them. A release is built on macOS, the only system that can sign the macOS executables. The build bundles the helper with esbuild and joins it to the official Node.js binary of each platform as a [single executable application](https://nodejs.org/api/single-executable-applications.html). Those binaries are downloaded from `nodejs.org`, checked against that release's `SHASUMS256.txt`, and must be the same version as the Node.js running the build. The official macOS binary also does the building, since Homebrew's Node.js has that feature switched off. macOS executables get an ad hoc signature only.
+
+Windows and Linux can build their own executable with the same command, which is how it is tried out there. `substream-tv-helper --self-test` checks the parts that differ between computers: that the page is served, and that `sdb` is present (downloading it otherwise) and starts. It contacts no TV. The `TV helper` GitHub Actions workflow builds the executable on Windows, Linux and macOS and runs that self-test on each.
+
 ## Not yet verified
+
+- The standalone executables on Windows, Linux and an Intel Mac, and the `sdb` download on a computer without Tizen Studio.
 
 - An end-to-end run against a published, signed GitHub release (none exists yet).
 - Saved data surviving an in-place update, and an in-place update on Tizen 3.

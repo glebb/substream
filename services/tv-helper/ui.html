@@ -104,7 +104,10 @@ const MESSAGES = {
   "author-mismatch": "The package is signed by a different author than Substream releases, so the TV would refuse it as an update.",
   "app-id-mismatch": "The package is not Substream.",
   "version-mismatch": "The package version does not match the release.",
-  "sdb-missing": "Samsung's sdb tool was not found. Install Tizen Studio with CLI, or set SDB to its path, then restart the helper.",
+  "sdb-missing": "Samsung's sdb tool was not found, and Samsung publishes none for this kind of computer. Install Tizen Studio with CLI, or set SDB to its path, then restart the helper.",
+  "sdb-download-failed": "Samsung's sdb tool could not be downloaded from download.tizen.org. Check this computer's internet connection and try again.",
+  "sdb-checksum-mismatch": "The sdb download did not match the copy this helper expects, so it was not used. Try again later, or install Tizen Studio with CLI.",
+  "sdb-cannot-run": "Samsung's sdb tool could not be started. On a Mac with Apple Silicon it needs Rosetta: run “softwareupdate --install-rosetta” in Terminal, then try again.",
   "invalid-address": "That is not a valid IPv4 address.",
   "connect-failed": "The TV refused the connection. Check that Developer Mode is on and its Host PC IP is this computer, then restart the TV.",
   "push-failed": "The package could not be copied to the TV.",
@@ -129,7 +132,7 @@ Object.assign(MESSAGES, {
 });
 const FIELD_NAMES = { playlistUrl: "playlist address", openSubtitlesApiKey: "OpenSubtitles API key", tmdbReadAccessToken: "TMDb Read Access Token", tmdbApiKey: "TMDb API key" };
 const fieldNames = (fields) => fields.map((field) => FIELD_NAMES[field] || field).join(", ");
-const STEPS = { download: "Downloading and verifying", connect: "Connecting", push: "Copying to the TV", uninstall: "Removing the old app", install: "Installing", launch: "Starting Substream" };
+const STEPS = { download: "Downloading and verifying", sdb: "Getting Samsung's sdb tool", connect: "Connecting", push: "Copying to the TV", uninstall: "Removing the old app", install: "Installing", launch: "Starting Substream" };
 
 let state = null;
 let pollTimer = null;
@@ -206,12 +209,14 @@ let drawnTvs = "";
 const tvNotes = {};
 const checking = new Set();
 function renderTvs() {
-  const key = JSON.stringify([state.sdb, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value, tvNotes, [...checking]]);
+  const key = JSON.stringify([state.sdb, state.sdbDownloadable, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value, tvNotes, [...checking]]);
   if (key === drawnTvs) return;
   drawnTvs = key;
   const sdb = $("sdb");
   sdb.replaceChildren();
-  if (!state.sdb) sdb.append(el("div", { class: "notice error", style: "margin:0 0 12px" }, message("sdb-missing")));
+  const canInstall = state.sdb || state.sdbDownloadable;
+  if (!canInstall) sdb.append(el("div", { class: "notice error", style: "margin:0 0 12px" }, message("sdb-missing")));
+  else if (!state.sdb) sdb.append(el("div", { class: "muted", style: "margin:0 0 12px" }, "The first install downloads Samsung's sdb tool (about 2 MB) from download.tizen.org; Tizen Studio is not needed."));
   const list = $("tvs");
   list.replaceChildren();
   if (!state.tvs.length) list.append(el("div", { class: "muted" }, "No TVs yet. Find TVs, or add one by its address (TV: Settings → General → Network → Network Status → IP Settings)."));
@@ -230,8 +235,8 @@ function renderTvs() {
       card.append(el("div", { class: "notice" }, text, developerModeSteps()));
     }
     const actions = el("div", { class: "row", style: "margin-top:8px" },
-      el("button", { class: "primary", disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release") }, "Install latest release"),
-      state.localPackage ? el("button", { disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local") }, "Install local package") : null,
+      el("button", { class: "primary", disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release") }, "Install latest release"),
+      state.localPackage ? el("button", { disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local") }, "Install local package") : null,
       el("button", { disabled: running || checking.has(tv.ip), onclick: () => checkAgain(tv.ip) }, checking.has(tv.ip) ? "Checking…" : "Check again"),
       el("label", { class: "muted" }, reinstall, " Remove and reinstall (deletes Substream's saved data on this TV)"));
     card.append(actions);

@@ -59,7 +59,7 @@ The author key above is public, and `SHA256SUMS` is published in the same releas
 
 - `npm run release:tizen` refuses to build a release without the key, signs `SHA256SUMS` for the release tag, checks the result against the pinned public key and uploads `SHA256SUMS.sig` with the package.
 - Check a downloaded release with `node scripts/release-signing.mjs verify SHA256SUMS --tag vX.Y.Z` (with `SHA256SUMS.sig` beside it), then compare `Substream.wgt` with `SHA256SUMS`.
-- Installers, such as the planned companion helper, must verify this signature and refuse a release without one. The tag is part of the signed message, so an older signed release cannot be passed off under a newer tag.
+- Installers, such as the [TV helper](../services/tv-helper/README.md), must verify this signature and refuse a release without one. The tag is part of the signed message, so an older signed release cannot be passed off under a newer tag.
 - `node scripts/release-signing.mjs keygen` creates a key once. It refuses to replace an existing private key. Replacing the pinned public key means older installers no longer accept new releases; add a new key alongside the old one deliberately instead.
 
 The signature shows that the maintainer published a release. It does not make Developer Mode installation authenticated: a TV still accepts any package signed with the public author key from its Host PC address.
