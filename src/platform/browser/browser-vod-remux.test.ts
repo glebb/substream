@@ -342,10 +342,10 @@ describe("BrowserVodRemuxSession", () => {
   });
 
   it("waits for the configured startup cushion and reports download speed and average bitrate", () => {
-    const f = fixture(false, { startupBufferSeconds: 10, rangeRequestBytes: 8 * 1024 * 1024 });
+    const f = fixture(false, { startupBufferSeconds: 10, rangeRequestBytes: 4 * 1024 * 1024, maxRangeRequestBytes: 16 * 1024 * 1024 });
     const source = f.start();
     const worker = f.workers[0]!;
-    expect(worker.messages[0]).toMatchObject({ type: "start", rangeRequestBytes: 8 * 1024 * 1024 });
+    expect(worker.messages[0]).toMatchObject({ type: "start", rangeRequestBytes: 4 * 1024 * 1024, maxRangeRequestBytes: 16 * 1024 * 1024 });
     worker.emit({ type: "metadata", durationSeconds: 1000, sourceBytes: 1_250_000_000, mimeType, audioTracks: [], selectedAudioTrackId: 0 });
     worker.emit({ type: "chunk", buffer: new Uint8Array(100).buffer });
     source.buffer.buffered.set([[0, 6]]);
@@ -359,9 +359,9 @@ describe("BrowserVodRemuxSession", () => {
     now.mockReturnValue(1_000_000);
     worker.emit({ type: "progress", phase: "downloading", downloadedBytes: 0 });
     now.mockReturnValue(1_004_000);
-    worker.emit({ type: "progress", phase: "downloading", downloadedBytes: 20_000_000 });
+    worker.emit({ type: "progress", phase: "downloading", downloadedBytes: 20_000_000, requestBytes: 12 * 1024 * 1024 });
     // 20 MB in 4 s is 40 Mb/s; 1.25 GB over 1000 s averages 10 Mb/s.
-    expect(f.session.getDownloadStats()).toEqual({ downloadBitsPerSecond: 40_000_000, averageBitsPerSecond: 10_000_000 });
+    expect(f.session.getDownloadStats()).toEqual({ downloadBitsPerSecond: 40_000_000, averageBitsPerSecond: 10_000_000, requestBytes: 12 * 1024 * 1024 });
     f.session.dispose();
   });
 

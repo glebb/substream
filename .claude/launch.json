@@ -1,6 +1,42 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "web", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--port", "5199", "--strictPort"], "port": 5199 }
+    {
+      "name": "web",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5199",
+        "--strictPort"
+      ],
+      "port": 5199
+    },
+    {
+      "name": "web-css47",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev:css47",
+        "--",
+        "--port",
+        "5198",
+        "--strictPort"
+      ],
+      "port": 5198
+    },
+    {
+      "name": "tv-helper",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "services/tv-helper/main.ts",
+        "--no-open",
+        "--port",
+        "8795",
+        "--package",
+        "tizen/packages/Substream.wgt"
+      ],
+      "port": 8795
+    }
   ]
 }

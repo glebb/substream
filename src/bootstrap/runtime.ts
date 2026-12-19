@@ -1,12 +1,15 @@
 import type { AppRuntime, AppRuntimeOverrides } from "../contracts/runtime.ts";
 import type { PreferencesRepository, RuntimeFetch } from "../contracts/repository.ts";
-import { BrowserTizenPlaybackPlayerFactory } from "../platform/player-factory.ts";
+import { BrowserTizenPlaybackPlayerFactory, supportsInAppHls } from "../platform/player-factory.ts";
 import { PlaybackReleaseBarrier } from "../application/playback-release-barrier.ts";
 import { createIndexedDbCatalogRepositoryFactory } from "../platform/web/catalogue-repository.ts";
 import { removeObsoleteCaches, setPreferenceWithEviction } from "../platform/web/preference-quota.ts";
 import { isTizenAvPlayAvailable } from "../platform/tizen/avplay-player.ts";
 import { isTizenRuntime, registerTizenPlaybackKeys } from "../platform/tizen/remote.ts";
 
+import { readUsbSettingsFile, tizenUsbFilesystem } from "../platform/tizen/usb-settings-file.ts";
+import { tizenSettingsHandoff } from "../platform/tizen/settings-handoff.ts";
+import { SETTINGS_FILE_MAX_BYTES, SETTINGS_FILE_NAMES } from "../application/settings-file.ts";
 import { discoverTizenEmbeddedSubtitles } from "../platform/tizen/embedded-subtitle-discovery.ts";
 import { AndroidPlaybackPlayerFactory } from "../platform/android/player-factory.ts";
 import { isAndroidRuntime } from "../platform/android/runtime.ts";
@@ -48,6 +51,7 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
   const preferences = overrides.preferences ?? localPreferences;
   if (!overrides.preferences) { try { if (globalThis.localStorage) removeObsoleteCaches(globalThis.localStorage); } catch { /* Storage may be unavailable. */ } }
   const subtitleCache = new EmbeddedSubtitleMetadataCache({ getItem: (key) => preferences.get(key), setItem: (key, value) => preferences.set(key, value) });
+  const usbFilesystem = tizen ? tizenUsbFilesystem() : undefined;
   const defaults: AppRuntime = {
     platform: tizen ? "tizen" : webos ? "webos" : android ? "android" : "browser",
     interactionProfile: tizen || webos || android || previewTvProfile ? "tv" : touchProfile ? "touch" : "desktop",
@@ -58,6 +62,7 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
       directGuideRequests: tizen || webos || android,
       supportsCompanion: true,
       supportsLiveRelay: !webos && !android && nativeVideoSurface,
+      supportsInAppLiveSubtitles: tizen && nativeVideoSurface && supportsInAppHls(),
       // LG's native progressive buffer is short and fixed; the opt-in app buffer can be deeper.
       supportsBufferedVodStreaming: webos,
       // LG's native progressive pipeline exhausts memory on long companion files; HLS stays bounded.
@@ -72,6 +77,9 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
     playbackFactory,
     playbackRelease: new PlaybackReleaseBarrier(),
     catalogue: createIndexedDbCatalogRepositoryFactory(),
+    ...(usbFilesystem ? { settingsFile: { read: () => readUsbSettingsFile(usbFilesystem, SETTINGS_FILE_NAMES, SETTINGS_FILE_MAX_BYTES) } } : {}),
+    // Receiving settings from the viewer's TV helper is offered on Tizen only until other TVs are checked.
+    ...(tizen ? { settingsHandoff: tizenSettingsHandoff() } : {}),
     subtitleDiscovery: { discover: async (url, signal) => {
       const cacheKey = stableId(url);
       const cached = subtitleCache.get(cacheKey, "media");

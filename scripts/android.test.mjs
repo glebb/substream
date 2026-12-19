@@ -21,13 +21,13 @@ describe("Android packaging boundary", () => {
   it("forces public mode and strips Vite and incompatible platform overrides", () => {
     const env = createAndroidBuildEnvironment({
       PUBLIC_BUILD: "0", PERSONAL_BUILD: "1", VITE_IPTV_M3U_URL: "https://provider.example.test/?password=synthetic",
-      CHROMIUM47_PREVIEW: "1", TIZEN_COMPAT_TARGET: "tizen6", PATH: "/synthetic/bin",
+      CHROMIUM47_PREVIEW: "1", TIZEN_BUILD: "1", PATH: "/synthetic/bin",
     });
     expect(env).toMatchObject({ PUBLIC_BUILD: "1", ANDROID_BUILD: "1", PATH: "/synthetic/bin" });
     expect(env).not.toHaveProperty("PERSONAL_BUILD");
     expect(env).not.toHaveProperty("VITE_IPTV_M3U_URL");
     expect(env).not.toHaveProperty("CHROMIUM47_PREVIEW");
-    expect(env).not.toHaveProperty("TIZEN_COMPAT_TARGET");
+    expect(env).not.toHaveProperty("TIZEN_BUILD");
   });
 
   it("audits synthetic WebView payloads and rejects credential sentinels and private files", () => {

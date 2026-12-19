@@ -26,7 +26,9 @@ const MAX_SEGMENTS_PER_PES = 512;
 const MAX_REGIONS = 32;
 const MAX_OBJECTS = 128;
 const MAX_CLUTS = 32;
-const MAX_DISPLAY_SETS = 4;
+// A player buffers segments well ahead of the playhead, so display sets for
+// the next half minute arrive long before they are due and must be retained.
+const MAX_DISPLAY_SETS = 64;
 const MAX_OBJECT_RUNS = 16_384;
 const MAX_TOTAL_RUNS = 40_000;
 const DEFAULT_WIDTH = 720;
@@ -36,9 +38,13 @@ interface PageRegion { id: number; x: number; y: number }
 interface Page { timeout: number; state: number; regions: PageRegion[] }
 interface RegionObject { id: number; type: number; x: number; y: number; foreground: number; background: number }
 interface Region { id: number; width: number; height: number; depth: number; clutId: number; fill: boolean; background: number; objects: RegionObject[] }
-interface Run { y: number; x: number; length: number; color: number; sourceDepth: number }
-interface PixelField { runs: Run[]; map2To4: number[]; map2To8: number[]; map4To8: number[] }
-interface BitmapObject { top: Run[]; bottom: Run[]; nonModifying: boolean; map2To4: number[]; map2To8: number[]; map4To8: number[] }
+/**
+ * Runs are packed four values each (y, x, length, colour | bits << 8) so a
+ * retained display set costs eight bytes per run instead of an object.
+ */
+type Runs = Uint16Array;
+interface PixelField { runs: Runs; map2To4: number[]; map2To8: number[]; map4To8: number[] }
+interface BitmapObject { top: Runs; bottom: Runs; nonModifying: boolean; map2To4: number[]; map2To8: number[]; map4To8: number[] }
 interface Color { r: number; g: number; b: number; a: number }
 interface Clut { two: Color[]; four: Color[]; eight: Color[] }
 interface DisplayDefinition { width: number; height: number; x: number; y: number; right: number; bottom: number }
@@ -50,6 +56,8 @@ interface DisplaySet {
   objects: Map<number, BitmapObject>;
   cluts: Map<number, Clut>;
   display: DisplayDefinition;
+  /** Rendered once; a display set never changes after it is committed. */
+  frame?: DvbSubtitleFrame | null;
 }
 
 const TRANSPARENT: Color = { r: 0, g: 0, b: 0, a: 0 };
@@ -111,7 +119,8 @@ export class DvbSubtitleDecoder {
     let active: DisplaySet | undefined;
     for (const set of this.sets) if (set.at <= seconds) active = set;
     if (!active || (active.timeout > 0 && seconds >= active.at + active.timeout)) return null;
-    return renderSet(active, this.maxDisplayPixels);
+    if (active.frame === undefined) active.frame = renderSet(active, this.maxDisplayPixels);
+    return active.frame;
   }
 
   /** Returns the current page's timeout in seconds for cue scheduling. */
@@ -162,11 +171,12 @@ export class DvbSubtitleDecoder {
     if (data.length < 10) return;
     const id = data[0]!;
     const width = read16(data, 2), height = read16(data, 4);
-    const depth = (data[6]! >> 2) & 7;
-    if (!width || !height || width > 1920 || height > 1080 || width * height > this.maxDisplayPixels || depth < 1 || depth > 3) return;
+    const depthCode = (data[6]! >> 2) & 7;
+    if (!width || !height || width > 1920 || height > 1080 || width * height > this.maxDisplayPixels || depthCode < 1 || depthCode > 3) return;
+    const depth = 1 << depthCode;
     const region: Region = {
       id, width, height, depth, clutId: data[7]!, fill: (data[1]! & 8) !== 0,
-      background: depth === 1 ? data[9]! & 3 : depth === 2 ? data[9]! >> 4 : data[8]!, objects: [],
+      background: depth === 2 ? (data[9]! >> 2) & 3 : depth === 4 ? data[9]! >> 4 : data[8]!, objects: [],
     };
     let offset = 10;
     while (offset + 6 <= data.length && region.objects.length < 256) {
@@ -227,11 +237,11 @@ export class DvbSubtitleDecoder {
     if (7 + topLength + bottomLength > data.length) return;
     const topField = decodeField(data.subarray(7, 7 + topLength), 0);
     const bottomData = data.subarray(7 + topLength, 7 + topLength + bottomLength);
-    const bottomField = bottomLength ? decodeField(bottomData, 1) : { ...topField, runs: topField.runs.map((run) => ({ ...run, y: run.y + 1 })) };
-    const top = topField.runs, bottom = bottomField.runs;
-    const runCount = top.length + bottom.length;
+    // Without a bottom field the top field's lines are repeated one line lower.
+    const top = topField.runs, bottom = bottomLength ? decodeField(bottomData, 1).runs : shiftedDown(topField.runs);
+    const runCount = (top.length + bottom.length) / 4;
     const replaced = this.objects.get(id);
-    const nextTotal = this.totalRuns - (replaced ? replaced.top.length + replaced.bottom.length : 0) + runCount;
+    const nextTotal = this.totalRuns - (replaced ? (replaced.top.length + replaced.bottom.length) / 4 : 0) + runCount;
     if (runCount > MAX_OBJECT_RUNS || nextTotal > MAX_TOTAL_RUNS) return;
     this.totalRuns = nextTotal;
     if (this.objects.size < MAX_OBJECTS || this.objects.has(id)) this.objects.set(id, { top, bottom, nonModifying: (data[2]! & 2) !== 0, map2To4: topField.map2To4, map2To8: topField.map2To8, map4To8: topField.map4To8 });
@@ -273,36 +283,39 @@ function readPesPts(pes: Uint8Array): number | undefined {
 }
 
 function decodeField(input: Uint8Array, parity: number): PixelField {
-  const runs: Run[] = [];
-  let offset = 0, y = parity, map2To4 = [0, 7, 8, 15], map2To8 = [0, 119, 136, 255], map4To8 = Array.from({ length: 16 }, (_, i) => i);
-  while (offset < input.length && y < 1080 && runs.length < MAX_OBJECT_RUNS) {
+  let runs = new Uint16Array(1024), count = 0;
+  let offset = 0, y = parity, x = 0, map2To4 = [0, 7, 8, 15], map2To8 = [0, 119, 136, 255], map4To8 = Array.from({ length: 16 }, (_, i) => i);
+  while (offset < input.length && y < 1080 && count < MAX_OBJECT_RUNS) {
     const type = input[offset++]!;
-    if (type === 0xf0) { y += 2; continue; }
-    if (type === 0x20 && offset + 2 <= input.length) { map2To4 = [input[offset++]! >> 4, input[offset - 1]! & 15, input[offset]! >> 4, input[offset++]! & 15]; continue; }
+    if (type === 0xf0) { y += 2; x = 0; continue; }
+    if (type === 0x20 && offset + 2 <= input.length) { map2To4 = [input[offset]! >> 4, input[offset]! & 15, input[offset + 1]! >> 4, input[offset + 1]! & 15]; offset += 2; continue; }
     if (type === 0x21 && offset + 4 <= input.length) { map2To8 = Array.from(input.subarray(offset, offset + 4)); offset += 4; continue; }
     if (type === 0x22 && offset + 16 <= input.length) { map4To8 = Array.from(input.subarray(offset, offset + 16)); offset += 16; continue; }
     if (type !== 0x10 && type !== 0x11 && type !== 0x12) break;
     const bits = type === 0x10 ? 2 : type === 0x11 ? 4 : 8;
     const reader = new BitReader(input, offset);
-    const row: Run[] = [];
-    let x = 0, ended = false;
-    while (reader.remaining > 0 && x < 2048 && row.length < 4096) {
+    let ended = false, rowRuns = 0;
+    // A line may be split over several pixel-code strings, so x continues
+    // until the end-of-line code.
+    while (reader.remaining > 0 && x < 2048 && rowRuns++ < 4096 && count < MAX_OBJECT_RUNS) {
       const decoded = readRun(reader, bits);
       if (!decoded) { ended = true; break; }
-      const color = bits === 2 ? (decoded.color & 3) : bits === 4 ? (decoded.color & 15) : (decoded.color & 255);
-      const mapped = bits === 2 ? color : color;
-      row.push({ y, x, length: Math.min(decoded.length, 2048 - x), color: mapped, sourceDepth: bits === 2 ? 1 : bits === 4 ? 2 : 3 });
+      if (count * 4 === runs.length) { const grown = new Uint16Array(runs.length * 2); grown.set(runs); runs = grown; }
+      const at = count++ * 4;
+      runs[at] = y; runs[at + 1] = x; runs[at + 2] = Math.min(decoded.length, 2048 - x); runs[at + 3] = decoded.color | (bits << 8);
       x += decoded.length;
-      if (x >= 2048) break;
     }
     offset += reader.bytesRead;
-    if (row.length) runs.push(...row);
-    // DVB data types each contain one pixel-code-string.  The RLE end code
-    // marks this string; 0xF0 marks the following line.
+    // The RLE end code closes this string; 0xF0 closes the line.
     if (!ended) break;
-    if (runs.length >= MAX_OBJECT_RUNS) break;
   }
-  return { runs, map2To4, map2To8, map4To8 };
+  return { runs: runs.slice(0, count * 4), map2To4, map2To8, map4To8 };
+}
+
+function shiftedDown(runs: Runs): Runs {
+  const copy = runs.slice();
+  for (let at = 0; at < copy.length; at += 4) copy[at] = copy[at]! + 1;
+  return copy;
 }
 
 function readRun(reader: BitReader, bits: number): { length: number; color: number } | undefined {
@@ -338,7 +351,8 @@ function readRun(reader: BitReader, bits: number): { length: number; color: numb
   const n = reader.read(7); if (n === undefined) return undefined;
   if (!a) return n ? { length: n, color: 0 } : undefined;
   const color = reader.read(8);
-  return color === undefined ? undefined : { length: n + 3, color };
+  // run_length_3-127 is the pixel count itself; values below three are invalid.
+  return color === undefined || n < 3 ? undefined : { length: n, color };
 }
 
 class BitReader {
@@ -363,50 +377,76 @@ class BitReader {
 function renderSet(set: DisplaySet, maxPixels: number): DvbSubtitleFrame | null {
   const { width: screenWidth, height: screenHeight } = set.display;
   if (!screenWidth || !screenHeight || screenWidth * screenHeight > maxPixels) return null;
-  const pixels = new Uint8ClampedArray(screenWidth * screenHeight * 4);
+  // Only the area the placed regions cover is allocated and painted, not the
+  // whole display: a subtitle is a small strip of a 1920 × 1080 screen.
+  let boxLeft = screenWidth, boxTop = screenHeight, boxRight = 0, boxBottom = 0;
+  for (const [regionId, placement] of set.regions) {
+    const region = set.regionData.get(regionId);
+    if (!region) continue;
+    boxLeft = Math.min(boxLeft, Math.max(0, placement.x)); boxTop = Math.min(boxTop, Math.max(0, placement.y));
+    boxRight = Math.max(boxRight, Math.min(screenWidth, placement.x + region.width)); boxBottom = Math.max(boxBottom, Math.min(screenHeight, placement.y + region.height));
+  }
+  const boxWidth = boxRight - boxLeft, boxHeight = boxBottom - boxTop;
+  if (boxWidth <= 0 || boxHeight <= 0) return null;
+  const pixels = new Uint8ClampedArray(boxWidth * boxHeight * 4);
   for (const [regionId, placement] of set.regions) {
     const region = set.regionData.get(regionId);
     if (!region) continue;
     const clut = set.cluts.get(region.clutId) ?? defaultClut();
-    const originX = placement.x, originY = placement.y;
-    if (region.fill) fillRect(pixels, screenWidth, screenHeight, originX, originY, region.width, region.height, paletteColor(clut, region.depth, region.background));
+    const originX = placement.x - boxLeft, originY = placement.y - boxTop;
+    if (region.fill) fillRect(pixels, boxWidth, boxHeight, originX, originY, region.width, region.height, paletteColor(clut, region.depth, region.background));
     for (const item of region.objects) {
       const object = set.objects.get(item.id);
       if (!object) continue;
-      drawRuns(pixels, screenWidth, screenHeight, originX + item.x, originY + item.y, region.width, region.height, object.top, clut, region.depth, object.nonModifying, object);
-      drawRuns(pixels, screenWidth, screenHeight, originX + item.x, originY + item.y, region.width, region.height, object.bottom, clut, region.depth, object.nonModifying, object);
+      drawRuns(pixels, boxWidth, boxHeight, originX, originY, item.x, item.y, region, object.top, clut, object);
+      drawRuns(pixels, boxWidth, boxHeight, originX, originY, item.x, item.y, region, object.bottom, clut, object);
     }
   }
-  let left = screenWidth, top = screenHeight, right = -1, bottom = -1;
-  for (let y = 0; y < screenHeight; y += 1) for (let x = 0; x < screenWidth; x += 1) {
-    if (pixels[(y * screenWidth + x) * 4 + 3]! > 0) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); }
+  let top = 0, bottom = boxHeight - 1;
+  while (top <= bottom && rowIsClear(pixels, boxWidth, top)) top += 1;
+  if (top > bottom) return null;
+  while (rowIsClear(pixels, boxWidth, bottom)) bottom -= 1;
+  let left = boxWidth, right = -1;
+  for (let y = top; y <= bottom; y += 1) {
+    const row = y * boxWidth * 4;
+    for (let x = 0; x < left; x += 1) if (pixels[row + x * 4 + 3]) { left = x; break; }
+    for (let x = boxWidth - 1; x > right; x -= 1) if (pixels[row + x * 4 + 3]) { right = x; break; }
   }
-  if (right < left || bottom < top) return null;
   const width = right - left + 1, height = bottom - top + 1;
   const data = new Uint8ClampedArray(width * height * 4);
-  for (let y = 0; y < height; y += 1) data.set(pixels.subarray(((top + y) * screenWidth + left) * 4, ((top + y) * screenWidth + right + 1) * 4), y * width * 4);
-  return { imageData: { data, width, height }, screenWidth, screenHeight, offsetX: left, offsetY: top };
+  for (let y = 0; y < height; y += 1) data.set(pixels.subarray(((top + y) * boxWidth + left) * 4, ((top + y) * boxWidth + right + 1) * 4), y * width * 4);
+  return { imageData: { data, width, height }, screenWidth, screenHeight, offsetX: boxLeft + left, offsetY: boxTop + top };
 }
 
-function drawRuns(target: Uint8ClampedArray, screenWidth: number, screenHeight: number, originX: number, originY: number, regionWidth: number, regionHeight: number, runs: Run[], clut: Clut, depth: number, nonModifying: boolean, object: BitmapObject): void {
-  for (const run of runs) {
-    if (run.color === 1 && nonModifying) continue;
-    const y = run.y;
-    if (y < 0 || y >= regionHeight || originY + y < 0 || originY + y >= screenHeight) continue;
-    const start = Math.max(0, -originX, -run.x), end = Math.min(run.length, regionWidth - run.x, screenWidth - originX - run.x);
+function rowIsClear(pixels: Uint8ClampedArray, width: number, y: number): boolean {
+  for (let at = y * width * 4 + 3, end = (y + 1) * width * 4; at < end; at += 4) if (pixels[at]) return false;
+  return true;
+}
+
+/** Paints one field of an object, clipped to its region and to the painted box. */
+function drawRuns(target: Uint8ClampedArray, boxWidth: number, boxHeight: number, regionX: number, regionY: number, objectX: number, objectY: number, region: Region, runs: Runs, clut: Clut, object: BitmapObject): void {
+  for (let at = 0; at < runs.length; at += 4) {
+    const packed = runs[at + 3]!;
+    let code = packed & 255, bits = packed >> 8;
+    if (code === 1 && object.nonModifying) continue;
+    const y = objectY + runs[at]!, x = objectX + runs[at + 1]!;
+    if (y >= region.height || regionY + y < 0 || regionY + y >= boxHeight) continue;
+    const start = Math.max(x, -regionX, 0), end = Math.min(x + runs[at + 2]!, region.width, boxWidth - regionX);
     if (end <= start) continue;
-    let paletteDepth = run.sourceDepth, paletteCode = run.color;
-    if (paletteDepth < depth) {
-      if (paletteDepth === 2 && depth === 2) { /* already at target depth */ }
-      else if (paletteDepth === 2 && depth === 4) { paletteCode = object.map2To4[paletteCode] ?? paletteCode; paletteDepth = 4; }
-      else if (paletteDepth === 2 && depth === 8) { paletteCode = object.map2To8[paletteCode] ?? paletteCode; paletteDepth = 8; }
-      else if (paletteDepth === 4 && depth === 8) { paletteCode = object.map4To8[paletteCode] ?? paletteCode; paletteDepth = 8; }
-    }
-    const color = paletteColor(clut, paletteDepth, paletteCode);
-    if (color.a === 0) continue;
-    let pos = ((originY + y) * screenWidth + originX + run.x + start) * 4;
-    for (let x = start; x < end; x += 1, pos += 4) { target[pos] = color.r; target[pos + 1] = color.g; target[pos + 2] = color.b; target[pos + 3] = color.a; }
+    if (bits !== region.depth) { code = convertDepth(code, bits, region.depth, object); bits = region.depth; }
+    const color = paletteColor(clut, bits, code);
+    // Transparent codes are painted too: an object's pixels replace the
+    // region's, so they cut through a region fill.
+    let pos = ((regionY + y) * boxWidth + regionX + start) * 4;
+    for (let i = start; i < end; i += 1, pos += 4) { target[pos] = color.r; target[pos + 1] = color.g; target[pos + 2] = color.b; target[pos + 3] = color.a; }
   }
+}
+
+/** Pixel codes of one depth shown in a region of another (EN 300 743 clause 9). */
+function convertDepth(code: number, from: number, to: number, object: BitmapObject): number {
+  if (from === 2) return (to === 4 ? object.map2To4[code] : object.map2To8[code]) ?? code;
+  if (from === 4) return to === 8 ? (object.map4To8[code] ?? code) : ((code >> 2) & 2) | ((code & 7) ? 1 : 0);
+  return to === 4 ? code >> 4 : ((code >> 6) & 2) | ((code & 0x70) ? 1 : 0);
 }
 
 function fillRect(target: Uint8ClampedArray, screenWidth: number, screenHeight: number, x: number, y: number, width: number, height: number, color: Color): void {
@@ -419,16 +459,17 @@ function fillRect(target: Uint8ClampedArray, screenWidth: number, screenHeight: 
 }
 
 function paletteColor(clut: Clut, depth: number, code: number): Color {
-  const palette = depth === 1 ? clut.two : depth === 2 ? clut.four : clut.eight;
+  const palette = depth === 2 ? clut.two : depth === 4 ? clut.four : clut.eight;
   return palette[code] ?? TRANSPARENT;
 }
 
 function defaultClut(): Clut {
   const two = Array.from({ length: 4 }, (_, i) => i === 0 ? TRANSPARENT : i === 1 ? rgb(255, 255, 255) : i === 2 ? rgb(0, 0, 0) : rgb(128, 128, 128));
   const four = Array.from({ length: 16 }, (_, i) => {
-    const first = (i >> 3) & 1, blue = (i >> 1) & 1, green = (i >> 2) & 1, red = i & 1;
+    // The least significant bit is red, then green, then blue.
+    const first = (i >> 3) & 1, blue = (i >> 2) & 1, green = (i >> 1) & 1, red = i & 1;
     if (!first && !(i & 7)) return TRANSPARENT;
-    const scale = first ? 128 : 255;
+    const scale = first ? 127 : 255;
     return rgb(red * scale, green * scale, blue * scale);
   });
   const eight = Array.from({ length: 256 }, (_, i) => {

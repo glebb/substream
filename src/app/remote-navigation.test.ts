@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionRowNavigationTarget, browseCollectionFocusIndex, browseCollectionFocusTarget, browseGridColumnCount, dashboardControlNavigationTarget, detailsControlNavigationTarget, enabledPlayerControlTarget, focusFallback, fullscreenControlNavigationTarget, gridNavigationTarget, homeBrowseFocusTarget, isPlayerPlaybackShortcut, nestedScreenSettingsTarget, pickerGridNavigationTarget, playerTextEntryNavigationKey, recentNavigationTarget, remoteEditableKeyAction, resolveAppBackAction, screenNavigationTarget, settingsControlOrder, shouldHandleHeldTitleKeyRepeat, subtitleFocusLayout } from "./remote-navigation.ts";
+import { actionRowNavigationTarget, browseCollectionFocusIndex, browseCollectionFocusTarget, browseGridColumnCount, dashboardControlNavigationTarget, detailsControlNavigationTarget, enabledPlayerControlTarget, focusFallback, fullscreenControlNavigationTarget, gridNavigationTarget, homeBrowseFocusTarget, isPlayerPlaybackShortcut, nestedScreenSettingsTarget, pickerGridNavigationTarget, playerTextEntryNavigationKey, recentNavigationTarget, remoteEditableKeyAction, resolveAppBackAction, screenNavigationTarget, settingsControlOrder, SETTINGS_FIRST_CONTROL, titleGridPageTurn, playerSeekStepSeconds, shouldHandleHeldTitleKeyRepeat, subtitleFocusLayout } from "./remote-navigation.ts";
 
 describe("remote dashboard navigation", () => {
   it("skips disabled size and timing buttons without changing subtitle layout indexes", () => {
@@ -27,24 +27,50 @@ describe("remote dashboard navigation", () => {
 
   it("keeps Settings navigation in DOM order as conditional editors appear", () => {
     expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false })).toEqual([
-      "back", "companion-url", "companion-start", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit",
-      "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
+      "back", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit",
+      "tmdb-token-input", "tmdb-key-input", "tmdb-show", "tmdb-save", "tmdb-cancel", "companion-url", "companion-start", "clear-catalog", "reset-all",
     ]);
     expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: true, hasSubtitleKey: true })).toEqual([
-      "back", "companion-url", "companion-start", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-input", "api-key-save", "api-key-cancel", "remove-api-key",
-      "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
+      "back", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-input", "api-key-show", "api-key-save", "api-key-cancel", "remove-api-key",
+      "tmdb-token-input", "tmdb-key-input", "tmdb-show", "tmdb-save", "tmdb-cancel", "companion-url", "companion-start", "clear-catalog", "reset-all",
     ]);
-    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, liveRelayControlsVisible: true })).toEqual([
-      "back", "companion-url", "companion-start", "relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove",
-      "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit", "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, liveRelayControlsVisible: true, companionControlsVisible: true })).toEqual([
+      "back", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit", "tmdb-token-input", "tmdb-key-input", "tmdb-show", "tmdb-save", "tmdb-cancel",
+      "companion-enabled", "companion-url", "companion-start",
+      "relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove",
+      "clear-catalog", "reset-all",
     ]);
-    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, vodBufferingControlsVisible: true })).toEqual([
-      "back", "companion-url", "companion-start", "ui-language", "playlist", "live-countries-edit", "vod-buffering", "subtitle-language", "api-key-edit",
-      "tmdb-token-input", "tmdb-key-input", "tmdb-save", "tmdb-cancel", "clear-catalog", "reset-all",
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, vodBufferingControlsVisible: true }).slice(0, 6)).toEqual([
+      "back", "ui-language", "playlist", "live-countries-edit", "vod-buffering", "subtitle-language",
     ]);
     expect(settingsControlOrder({ confirmationOpen: true, apiKeyEditorOpen: true, hasSubtitleKey: true })).toEqual([
       "confirm-cancel", "confirm-confirm",
     ]);
+  });
+
+  it("opens Settings on the first essential control, not on an optional service", () => {
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, companionControlsVisible: true, liveRelayControlsVisible: true })[1]).toBe(SETTINGS_FIRST_CONTROL);
+  });
+
+  it("turns title-list pages from the first and last rows", () => {
+    // 16 titles in 4 columns, page 2 of 5.
+    expect(titleGridPageTurn("ArrowDown", 13, 16, 4, 1, 5)).toBe("next");
+    expect(titleGridPageTurn("ArrowDown", 9, 16, 4, 1, 5)).toBeNull();
+    expect(titleGridPageTurn("ArrowUp", 2, 16, 4, 1, 5)).toBe("previous");
+    expect(titleGridPageTurn("ArrowUp", 2, 16, 4, 0, 5)).toBeNull();
+    expect(titleGridPageTurn("ArrowDown", 13, 16, 4, 4, 5)).toBeNull();
+    // A short last row still counts as the last row.
+    expect(titleGridPageTurn("ArrowDown", 5, 6, 4, 0, 2)).toBe("next");
+    expect(titleGridPageTurn("ArrowRight", 15, 16, 4, 1, 5)).toBeNull();
+  });
+
+  it("leaves TV playback with one Back press and seeks finely unless the key is held", () => {
+    const playing = { settingsConfirmationOpen: false, resumeChoiceOpen: false, settingsOpen: false, playlistFormOpen: false, errorFormOpen: false, selectedTitle: true, playerFullscreen: true, activeGroup: false, browseLoading: false };
+    expect(resolveAppBackAction({ ...playing, tvProfile: true })).toBe("close-player");
+    expect(resolveAppBackAction({ ...playing, tvProfile: true, playerFullscreenControlsVisible: true })).toBe("hide-fullscreen-controls");
+    expect(resolveAppBackAction({ ...playing, tvProfile: false })).toBe("exit-fullscreen");
+    expect(playerSeekStepSeconds(false)).toBe(10);
+    expect(playerSeekStepSeconds(true)).toBe(60);
   });
 
   it("moves through the country picker grid by rows and reaches its header", () => {

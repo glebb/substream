@@ -7,6 +7,7 @@ import { preferredEmbeddedSubtitleTrack } from "../core/subtitles/embedded.ts";
 import { preferredAudioTrackIndex } from "../core/media/audio.ts";
 import type { AudioTrack, MediaPlayer, PlaybackState, VideoDisplayMode } from "../platform/media-player.ts";
 import { resolveLiveRelayChannel } from "../application/live-relay-routing.ts";
+import { isFinnishLiveChannel } from "../core/live/relay-candidates.ts";
 import { isBackKey, normalizedRemoteKey } from "../contracts/input.ts";
 import { XtreamClient } from "../platform/xtream/client.ts";
 import { DnaGuideClient } from "../platform/dna/client.ts";
@@ -174,6 +175,8 @@ export function LiveTv({ onMainMenu }: Props) {
   const [audioTracks, setAudioTracks] = useState<AudioTrack[]>([]);
   const [audioStatus, setAudioStatus] = useState("");
   const [relayPlaybackLabel, setRelayPlaybackLabel] = useState("");
+  /** The page's own HLS player is showing this channel, so its DVB subtitles can be decoded in the app. */
+  const [inAppPlayback, setInAppPlayback] = useState(false);
   const [relayFailureMessage, setRelayFailureMessage] = useState("");
   const [relayDiagnostics, setRelayDiagnostics] = useState("");
     const subtitleSelectionManualRef = useRef(false);
@@ -646,14 +649,28 @@ export function LiveTv({ onMainMenu }: Props) {
     setRelayPlaybackLabel("");
     setRelayFailureMessage("");
     setRelayDiagnostics("");
+    setInAppPlayback(false);
     let cancelled = false;
     let directFallback = false;
     let diagnosticTimer: ReturnType<typeof setInterval> | undefined;
     const config = settings.loadLiveRelayConfig();
     const hostedChannelId = resolveLiveRelayChannel(config, selected.providerStreamId, selected.name).channelId;
     const streamUrl = client.liveStreamUrl(selected.providerStreamId, liveSource === "hls" ? "m3u8" : "ts");
+    // The TV's native player cannot show DVB bitmap subtitles. Channels that
+    // usually carry them start in the page's own HLS player, which decodes
+    // subtitles from the same download; if that cannot start, the native
+    // player takes over. "Try direct TS source" skips it.
+    const inAppStreamUrl = runtime.capabilities.supportsInAppLiveSubtitles && liveSource === "hls" && isFinnishLiveChannel(selected.name)
+      ? client.liveStreamUrl(selected.providerStreamId, "m3u8") : "";
     const controller = new LivePlaybackController({
       directStreamUrl: streamUrl,
+      ...(inAppStreamUrl ? {
+        preferredStreamUrl: inAppStreamUrl,
+        createPreferred: () => videoRef.current
+          ? runtime.playbackFactory.createDirect({ playbackKind: "live", videoElement: videoRef.current, streamUrl: inAppStreamUrl, inAppSubtitles: true })
+          : null,
+        onPreferredState: (state) => { if (!cancelled) setInAppPlayback(state === "active"); },
+      } : {}),
       createDirect: () => runtime.playbackFactory.createDirect({
         playbackKind: "live",
         videoElement: videoRef.current,
@@ -822,7 +839,8 @@ export function LiveTv({ onMainMenu }: Props) {
   const showControls = () => {
     if (!isTvProfile) { setShowTouchControls(true); return; }
     exitFullscreen();
-    window.requestAnimationFrame(() => playerControlRefs.current[7]?.focus());
+    // After a failure the useful control is Retry, otherwise Audio.
+    window.requestAnimationFrame(() => ((playbackState === "error" ? playerControlRefs.current[3] : null) ?? playerControlRefs.current[7])?.focus());
   };
   const leavePlayer = () => {
     const index = Math.max(0, channels.findIndex((channel) => channel.id === selected?.id));
@@ -898,10 +916,13 @@ export function LiveTv({ onMainMenu }: Props) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const key = normalizedRemoteKey(event);
+      // From the TV's control view, Back first returns to the full picture.
+      if (isBackKey(event) && selected && isTvProfile && !playerFullscreen && playbackState !== "error") { event.preventDefault(); toggleFullscreen(); return; }
       if (isBackKey(event)) { event.preventDefault(); selected ? leavePlayer() : selectedCategory ? leaveCategory() : needsCountryStep && !showingCountries ? leaveCountry() : onMainMenu(); return; }
       if (selected) {
         if (key === "Info") { event.preventDefault(); setShowStreamInfo((visible) => !visible); return; }
-        if (playerFullscreen && key === "ArrowUp") { event.preventDefault(); changeChannel(-1); }
+        if (key === "ChannelUp" || key === "ChannelDown") { event.preventDefault(); changeChannel(key === "ChannelUp" ? 1 : -1); }
+        else if (playerFullscreen && key === "ArrowUp") { event.preventDefault(); changeChannel(-1); }
         else if (playerFullscreen && key === "ArrowDown") { event.preventDefault(); changeChannel(1); }
         else if (playerFullscreen && (key === "Enter" || key === "ArrowLeft" || key === "ArrowRight")) {
           event.preventDefault();
@@ -967,14 +988,17 @@ export function LiveTv({ onMainMenu }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [categories.length, categoryFocusIndex, channels, countryFocusIndex, countryGroups, focusIndex, needsCountryStep, onMainMenu, playerFullscreen, selected, selectedCategory, showingCountries, runtime.interactionProfile]);
+  }, [categories.length, categoryFocusIndex, channels, countryFocusIndex, countryGroups, focusIndex, needsCountryStep, onMainMenu, playbackState, playerFullscreen, selected, selectedCategory, showingCountries, runtime.interactionProfile]);
 
   if (selected) {
     const selectedIndex = channels.findIndex((channel) => channel.id === selected.id);
     return <Localized language={language}><main className={`screen player-screen live-player-screen ${isTouchProfile ? "is-touch " : ""}${playerFullscreen ? "is-fullscreen" : ""} ${!isTvProfile && showTouchControls ? "has-visible-controls" : ""}`}>
     <header className="app-header player-heading"><div><p className="eyebrow">LIVE TV</p><h1>{selected.name}</h1></div><span className="live-badge">LIVE</span>{!isTvProfile && <ScreenNavigation onPrevious={leavePlayer} previousLabel="Back to channels" onMainMenu={() => { exitFullscreen(); onMainMenu(); }} />}</header>
     <div className="player-stage" ref={playerStageRef} tabIndex={-1} onClick={() => { if (!isTvProfile && playerFullscreen) setShowTouchControls((visible) => !visible); else if (playerFullscreen) showControls(); }}>
-      {runtime.platform === "android" ? <div ref={androidContainerRef} className="player tizen-player" aria-label="Video player" /> : runtime.capabilities.nativeVideoSurface ? <object ref={objectRef} className="player tizen-player" type="application/avplayer" /> : <video ref={videoRef} className="player tizen-player" playsInline />}
+      {runtime.platform === "android" ? <div ref={androidContainerRef} className="player tizen-player" aria-label="Video player" /> : runtime.capabilities.nativeVideoSurface ? <>
+        <object ref={objectRef} className="player tizen-player" type="application/avplayer" style={inAppPlayback ? { display: "none" } : undefined} />
+        {runtime.capabilities.supportsInAppLiveSubtitles && <video ref={videoRef} className="player tizen-player" playsInline style={inAppPlayback ? undefined : { display: "none" }} />}
+      </> : <video ref={videoRef} className="player tizen-player" playsInline />}
       {showStreamInfo && <StreamInfoOverlay playerRef={playerRef} />}
       {playbackState === "loading" || (playbackState === "buffering" && !hasStartedPlayback) ? <div className="buffering-overlay">Connecting…</div> : null}
       {playbackState === "paused" && !isTvProfile && <div className="playback-error-overlay"><button type="button" onClick={(event) => { event.stopPropagation(); playerRef.current?.play(); }}>Play</button></div>}
@@ -997,7 +1021,7 @@ export function LiveTv({ onMainMenu }: Props) {
       <button type="button" onClick={() => setShowStreamInfo((visible) => !visible)} aria-pressed={showStreamInfo} ref={(element) => { playerControlRefs.current[11] = element; }}>Info</button>
       <button type="button" onClick={() => setVideoDisplayMode((current) => ({ auto: "fit", fit: "fill", fill: "auto" } as const)[current])} ref={(element) => { playerControlRefs.current[12] = element; }}>Aspect: {videoDisplayMode === "auto" ? "Auto" : videoDisplayMode === "fit" ? "Fit" : "Fill"}</button>
       {audioStatus && <span className="live-buffer-status" role="status">{audioStatus}</span>}
-      <span className="playback-status" role="status" aria-live="polite">{relayPlaybackLabel === "Channel connection lost · Reconnecting…" ? relayPlaybackLabel : <>{relayPlaybackLabel || (liveSource === "hls" ? "HLS" : "Direct TS")}{" · "}{playbackState === "playing" || hasStartedPlayback ? liveSubtitleStatus || "Live" : playbackState === "error" ? "Error" : "Connecting"}{relayDiagnostics ? ` · ${relayDiagnostics}` : ""}</>}</span>
+      <span className="playback-status" role="status" aria-live="polite">{relayPlaybackLabel === "Channel connection lost · Reconnecting…" ? relayPlaybackLabel : <>{relayPlaybackLabel || (inAppPlayback ? "HLS · In-app subtitles" : liveSource === "hls" ? "HLS" : "Direct TS")}{" · "}{playbackState === "playing" || hasStartedPlayback ? liveSubtitleStatus || "Live" : playbackState === "error" ? "Error" : "Connecting"}{relayDiagnostics ? ` · ${relayDiagnostics}` : ""}</>}</span>
     </div>
   </main></Localized>;
   }

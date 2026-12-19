@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export function resolveDeployment(args, environment = process.env) {
   const [target = environment.LG_WEBOS_DEVICE, ...rest] = args;
   if (target === "tizen3" || target === "tizen6") {
-    if (rest.length > 1) throw new Error("Tizen deployment accepts at most one explicit TV address.");
+    if (rest.filter((argument) => argument !== "--reinstall").length > 1) throw new Error("Tizen deployment accepts at most one explicit TV address.");
     return { platform: "tizen", args: [target, ...rest] };
   }
   if (target === "android") {
@@ -39,8 +39,9 @@ export function main(args = process.argv.slice(2)) {
     deployPersonalAndroidEmulator(deployment.serial);
     return;
   }
-  // Preserve the existing interactive VS Code build/sign flow for Samsung.
-  const result = spawnSync(process.execPath, [path.join(root, "scripts/deploy-tizen-vscode-package.mjs"), ...deployment.args], {
+  // Samsung: build and sign the personal package with Tizen Studio's CLI and
+  // install it. tizen3/tizen6 select which configured TV receives it.
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/deploy-tizen.mjs"), ...deployment.args], {
     cwd: root,
     env: process.env,
     stdio: "inherit",

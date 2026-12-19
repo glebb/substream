@@ -19,6 +19,7 @@ export interface AppBackContext {
   selectedTitle: boolean;
   playerFullscreen: boolean;
   playerFullscreenControlsVisible?: boolean;
+  tvProfile?: boolean;
   activeGroup: boolean;
   browseLoading: boolean;
 }
@@ -28,8 +29,10 @@ export function resolveAppBackAction(context: AppBackContext): AppBackAction {
   if (context.settingsConfirmationOpen) return "cancel-settings-confirmation";
   if (context.resumeChoiceOpen) return "close-resume-choice";
   if (context.settingsOpen) return "close-settings";
+  // A TV has no use for a windowed player, so Back leaves playback in one
+  // press there; desktop browsers first return to the windowed player.
   if (context.selectedTitle) return context.playerFullscreen
-    ? context.playerFullscreenControlsVisible ? "hide-fullscreen-controls" : "exit-fullscreen"
+    ? context.playerFullscreenControlsVisible ? "hide-fullscreen-controls" : context.tvProfile ? "close-player" : "exit-fullscreen"
     : "close-player";
   if (context.playlistFormOpen && !context.errorFormOpen) return "close-playlist-form";
   if (context.activeGroup) return "close-group";
@@ -112,11 +115,13 @@ export type SettingsControlKey =
   | "subtitle-language"
   | "api-key-input"
   | "api-key-edit"
+  | "api-key-show"
   | "api-key-save"
   | "api-key-cancel"
   | "remove-api-key"
   | "tmdb-token-input"
   | "tmdb-key-input"
+  | "tmdb-show"
   | "tmdb-save"
   | "tmdb-cancel"
   | "clear-catalog"
@@ -137,27 +142,33 @@ export interface SettingsControlOrderOptions {
 export function settingsControlOrder(options: SettingsControlOrderOptions): SettingsControlKey[] {
   if (options.confirmationOpen) return ["confirm-cancel", "confirm-confirm"];
 
+  // What every viewer needs comes first (language, playlist, subtitles, API
+  // keys); the optional companion and relay services follow.
   return [
     "back",
-    ...(options.companionControlsVisible ? ["companion-enabled"] as const : []),
-    "companion-url",
-    "companion-start",
-    ...(options.liveRelayControlsVisible ? ["relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove"] as const : []),
     "ui-language",
     "playlist",
     "live-countries-edit",
     ...(options.vodBufferingControlsVisible ? ["vod-buffering"] as const : []),
     "subtitle-language",
-    ...(options.apiKeyEditorOpen ? ["api-key-input", "api-key-save", "api-key-cancel"] as const : ["api-key-edit"] as const),
+    ...(options.apiKeyEditorOpen ? ["api-key-input", "api-key-show", "api-key-save", "api-key-cancel"] as const : ["api-key-edit"] as const),
     ...(options.hasSubtitleKey ? ["remove-api-key"] as const : []),
     "tmdb-token-input",
     "tmdb-key-input",
+    "tmdb-show",
     "tmdb-save",
     "tmdb-cancel",
+    ...(options.companionControlsVisible ? ["companion-enabled"] as const : []),
+    "companion-url",
+    "companion-start",
+    ...(options.liveRelayControlsVisible ? ["relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove"] as const : []),
     "clear-catalog",
     "reset-all",
   ];
 }
+
+/** The control Settings focuses when opened and that leads up to the header. */
+export const SETTINGS_FIRST_CONTROL: SettingsControlKey = "ui-language";
 
 /**
  * Directional keys only navigate between remote controls.  Text entry starts
@@ -188,6 +199,23 @@ export function gridNavigationTarget(key: string, currentIndex: number, itemCoun
   if (key === "ArrowUp") return currentIndex >= columnCount ? currentIndex - columnCount : null;
   if (key === "ArrowDown") return currentIndex + columnCount < itemCount ? currentIndex + columnCount : null;
   return null;
+}
+
+/**
+ * Lets a paged title grid read as one long list: Down from the last row turns
+ * to the next page and Up from the first row returns to the previous one, so
+ * paging needs no detour to the page buttons.
+ */
+export function titleGridPageTurn(key: string, currentIndex: number, itemCount: number, columnCount: number, page: number, pageCount: number): "next" | "previous" | null {
+  if (itemCount <= 0 || columnCount <= 0 || currentIndex < 0 || currentIndex >= itemCount) return null;
+  if (key === "ArrowDown" && currentIndex + columnCount >= itemCount && page + 1 < pageCount) return "next";
+  if (key === "ArrowUp" && currentIndex < columnCount && page > 0) return "previous";
+  return null;
+}
+
+/** Seek step for Left/Right during playback: short for a tap, long when held. */
+export function playerSeekStepSeconds(repeat: boolean): number {
+  return repeat ? 60 : 10;
 }
 
 /**

@@ -124,6 +124,44 @@ describe("VodRangeSource", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    // [provider Mbit/s, latency ms, settled request size range in MiB]
+    [40, 450, [14, 16]],
+    [6, 500, [4, 4]],
+  ] as const)("grows read-ahead with measured speed within its bounds (%s Mbit/s)", async (mbps, latencyMs, [low, high]) => {
+    const MiB = 1024 * 1024;
+    const size = 400 * MiB;
+    let clock = 0;
+    const request = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const [, from, to] = new Headers(init?.headers).get("Range")!.match(/^bytes=(\d+)-(\d+)$/)!;
+      const start = Number(from); const end = Math.min(Number(to), size - 1);
+      const length = end - start + 1;
+      // Simulated provider: fixed redirect/first-byte latency plus transfer time.
+      clock += latencyMs + length * 8 / (mbps * 1e6) * 1000;
+      return new Response(new Uint8Array(length), { status: 206, headers: { "Content-Range": `bytes ${start}-${end}/${size}` } });
+    });
+    const source = new VodRangeSource(providerUrl, { request: request as typeof fetch, minRequestBytes: 4 * MiB, maxRequestBytes: 4 * MiB, adaptiveMaxRequestBytes: 16 * MiB, now: () => clock });
+    const sizes: number[] = [];
+    let position = 0;
+    for (let index = 0; index < 8; index++) {
+      // Each read starts just past the previous response, like sequential playback.
+      await source.read(position, position + 1024);
+      const last = request.mock.calls.at(-1)![1]!;
+      const [, from, to] = new Headers(last.headers).get("Range")!.match(/^bytes=(\d+)-(\d+)$/)!;
+      position = Number(to) + 1;
+      expect(Number(from)).toBeLessThan(position);
+      sizes.push(source.currentRequestBytes / MiB);
+    }
+    // Sizes never shrink while the speed is steady, and settle inside the bounds.
+    expect(sizes).toEqual([...sizes].sort((a, b) => a - b));
+    expect(sizes.at(-1)).toBeGreaterThanOrEqual(low);
+    expect(sizes.at(-1)).toBeLessThanOrEqual(high);
+    // A fast provider then spends most of each request transferring, not waiting.
+    const transferShare = (sizes.at(-1)! * MiB * 8 / (mbps * 1e6) * 1000) / (latencyMs + sizes.at(-1)! * MiB * 8 / (mbps * 1e6) * 1000);
+    if (mbps >= 40) expect(transferShare).toBeGreaterThan(0.85);
+    expect(request.mock.calls.every(([url]) => url === providerUrl)).toBe(true);
+  });
+
   it("binds the native worker fetch receiver", async () => {
     const nativeRequest = vi.fn(async function (this: unknown) {
       expect(this).toBe(globalThis);

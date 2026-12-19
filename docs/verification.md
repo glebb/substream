@@ -8,7 +8,6 @@ Run from the repository root:
 npm run check
 npm run build
 npm run build:tizen
-npm run build:tizen:6
 npm run build:webos
 npm run package:webos
 npm run test:android-packaging
@@ -34,6 +33,15 @@ directories. Keep that personal `.ipk` private. In either build, provider,
 OpenSubtitles, and TMDb requests must remain direct from the TV to their intended
 services; do not route those credentials through companion or relay services.
 See [LG packaging](../webos/README.md) for the command and output paths.
+
+## Chromium 47 CSS check
+
+Chromium 47 silently discards CSS it cannot parse. `scripts/chromium47-css.ts` removes the same declarations, rules and `@supports`/`@media` blocks, using MDN browser-compat-data plus a short list of corrections. Two checks build on it and need no Docker:
+
+- `npm run check` fails when `src/app/app.css` or the inline styles in `index.html` contain a discarded declaration with no surviving declaration of the same property for the same selector. Add a literal fallback first. When the legacy presentation comes from other rules, mark the rule with `/* chromium47-ok: reason */` (inside it, after it on the same line, or on the line above); unused markers also fail.
+- `npm run dev:css47` serves the stylesheet as Chromium 47 would parse it and forces the TV interaction profile, so any modern browser shows the fallback layout with hot reload. Check 1280×720 and 1920×1080 here after CSS changes. It is development-only; builds refuse `CSS47=1`.
+
+This models the CSS parser only. A fallback that exists but is overridden by a later supported declaration passes the test and is visible only in the preview. Layout-engine behavior of supported features (old flexbox sizing), inline styles set from TSX, the legacy JavaScript bundle and Samsung APIs are not covered; use the Docker preview below and the TV for those.
 
 ## Legacy UI preview
 
@@ -96,6 +104,18 @@ template; check host configuration separately when releasing this route.
 Use an authorized MPEG-TS feed known to contain DVB subtitle packets. Run sustained playback with an advancing video clock, Finnish/English automatic selection, channel changes, and teardown. An advertised PID or a “Multi-Sub” label alone does not establish packet availability.
 
 Test no track, advertised-but-inactive PID, and worker failure: video and controls must remain usable, and no worker, HLS listener, canvas or retained fragment should remain after leaving playback. Record only numeric counts/timing and sanitized outcomes. See [decoder limits and historical observations](live-dvb-subtitles.md).
+
+## Samsung in-app live subtitles
+
+On a Samsung TV, open a Finnish channel (`FI:` name) on the HLS source. The status line should read `HLS · In-app subtitles`, then name the selected subtitle language. Check on the TV itself, for at least 15 minutes and on a Tizen 3 set where possible:
+
+1. Picture and sound start within a few seconds and stay in sync; note the audio codec the provider sends (MP2 is untested).
+2. Subtitles appear with the speech, in the right place for the display mode, and disappear on time, including after a channel change and after returning from another app.
+3. The remote stays responsive while segments load; 1080p channels do not stutter.
+4. With the network cable pulled before playback starts, the app falls back within about 8 seconds and does not leave two streams open.
+5. **Try direct TS source** plays through AVPlay as before.
+
+Record the model, Tizen version, channel resolution and anything that fails. Generated streams with generated DVB subtitles are suitable for steps 1–3 when the provider is unavailable.
 
 ## Hosted live subtitle relay
 

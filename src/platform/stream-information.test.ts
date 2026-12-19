@@ -10,7 +10,8 @@ describe("stream information", () => {
     const rows = streamInformationRows({ playbackEngine: "TV player (fallback)", appBufferFallbackReason: "browser-unsupported hvc1-abc ec-3-xyz1" });
     expect(rows).toContainEqual(["Buffering", "TV player (fallback)"]);
     expect(rows).toContainEqual(["App buffer fallback reason", "browser-unsupported hvc1-abc ec-3-xyz1"]);
-    const speeds = streamInformationRows({ appDownloadBitrate: 42_370_000, sourceAverageBitrate: 9_800_000 });
+    const speeds = streamInformationRows({ appDownloadBitrate: 42_370_000, sourceAverageBitrate: 9_800_000, appRequestBytes: 12.5 * 1048576 });
+    expect(speeds).toContainEqual(["App request size", "12.5 MiB"]);
     expect(speeds).toContainEqual(["App download speed", "42.37 Mb/s"]);
     expect(speeds).toContainEqual(["Average bitrate", "9.8 Mb/s"]);
   });

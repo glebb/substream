@@ -7,7 +7,8 @@ Samsung Tizen, LG webOS, Android TV and browser IPTV live TV and VOD player. The
 - `npm run check`: typecheck and unit tests.
 - `npm run package:webos`: build and audit a clean LG `.ipk`.
 - `npm run package:webos:personal`: private LG package using `.env` defaults.
-- `npm run deploy <registered-LG-device>`: build the personal LG package, install and launch; `npm run deploy` uses `LG_WEBOS_DEVICE` in `.env`. Tizen targets route through the existing signing workflow.
+- `npm run deploy <registered-LG-device>`: build the personal LG package, install and launch; `npm run deploy` uses `LG_WEBOS_DEVICE` in `.env`. `npm run deploy tizen3|tizen6` builds, signs and installs the personal Tizen package.
+- `npm run package:tizen`: build, sign and audit the clean, ready-signed Tizen `Substream.wgt` with Tizen Studio's `tizen` CLI and the public community author in `certificates/`. `npm run release:tizen` publishes it as a GitHub prerelease; run it only when the user asks.
 - `npm run inspect:m3u`: fetch the private playlist configured in `.env` and print a credential-safe summary.
 
 # Safety
@@ -39,7 +40,7 @@ Samsung Tizen, LG webOS, Android TV and browser IPTV live TV and VOD player. The
 - Never use `gap` for layout spacing: Chromium 47 ignores flexbox `gap`. Use explicit margins on the relevant children instead, including the movie/series details poster, copy, and action buttons.
 - Do not make a screen depend on unsupported modern CSS such as Grid, custom properties, `min()`, `max()`, `clamp()`, `inset`, logical flex alignment (`start`/`end`), or `:focus-visible`. A progressive enhancement may use them only when the preceding legacy flex-and-margin rules provide the complete same layout on Tizen.
 - Use `top`/`right`/`bottom`/`left` for full-screen positioning and `flex-start`/`flex-end` for flex alignment. Keep ordinary `:focus` styling separate from optional `:focus-visible` styling, because old browsers can discard a selector list containing an unknown pseudo-class.
-- Check the Tizen/Chromium-47 preview after CSS changes, especially for spacing and wrapping in focusable TV layouts.
+- After CSS changes, `npm run check` verifies that everything Chromium 47 discards has a fallback, and `npm run dev:css47` shows the stylesheet as Chromium 47 parses it in any browser; check spacing and wrapping in focusable TV layouts there. The Docker `preview:chromium47` remains the check for layout-engine and JavaScript behavior. See [verification](docs/verification.md#chromium-47-css-check).
 
 # LG webOS compatibility
 

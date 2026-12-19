@@ -3,7 +3,9 @@ import { isBackKey, normalizedRemoteKey } from "../contracts/input.ts";
 import { useRuntime } from "./runtime.tsx";
 import { createDeviceSettings } from "../bootstrap/settings.ts";
 import { LocalMediaSource } from "../platform/browser/local-media-source.ts";
-import { LanguageContext, Localized, type UiLanguage } from "./language.tsx";
+import { LanguageContext, Localized, translate, type UiLanguage } from "./language.tsx";
+import { applySettingsFile, settingNames } from "../application/settings-file.ts";
+import { receiveSettings, type HandoffCancel, type HandoffConfirmation, type HandoffOutcome, type HandoffProgress } from "../application/settings-handoff-receiver.ts";
 import "./app.css";
 import { useCompanion } from "./companion.tsx";
 import { LoadingStatus } from "./LoadingStatus.tsx";
@@ -77,7 +79,7 @@ export function App() {
   const runtime = useRuntime();
   const isTouchProfile = runtime.interactionProfile === "touch";
   const remoteFocusClass = isTouchProfile ? "" : "remote-focused";
-  const { loadPlaylistUrl, savePlaylistUrl, loadUiLanguage, saveUiLanguage } = createDeviceSettings(runtime.preferences);
+  const { loadPlaylistUrl, savePlaylistUrl, saveOpenSubtitlesApiKey, saveTmdbCredentials, loadUiLanguage, saveUiLanguage } = createDeviceSettings(runtime.preferences);
   const [language, setLanguageState] = useState<UiLanguage>(loadUiLanguage);
   const setLanguage = (next: UiLanguage) => { setLanguageState(next); saveUiLanguage(next); };
   useEffect(() => { document.documentElement.lang = language; }, [language]);
@@ -117,7 +119,7 @@ export function App() {
       window.clearTimeout(timer);
     };
   }, [route, playlistSetupOpen]);
-  const [playlistDraft, setPlaylistDraft] = useState(loadPlaylistUrl);
+  const [playlistDraft, setPlaylistDraft] = useState("");
   const [playlistError, setPlaylistError] = useState("");
   const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const playlistInputRef = useRef<HTMLInputElement | null>(null);
@@ -125,10 +127,33 @@ export function App() {
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const localHomeActionRef = useRef<HTMLButtonElement | null>(null);
   const setupSettingsRef = useRef<HTMLButtonElement | null>(null);
+  const playlistShowRef = useRef<HTMLButtonElement | null>(null);
+  const playlistCancelRef = useRef<HTMLButtonElement | null>(null);
+  const usbImportRef = useRef<HTMLButtonElement | null>(null);
+  const settingsFile = runtime.settingsFile;
+  const importBusyRef = useRef(false);
+  const settingsHandoff = runtime.settingsHandoff;
+  const handoffRef = useRef<HTMLButtonElement | null>(null);
+  const handoffAddressRef = useRef<HTMLInputElement | null>(null);
+  const handoffConnectRef = useRef<HTMLButtonElement | null>(null);
+  const handoffCancelRef = useRef<HTMLButtonElement | null>(null);
+  const handoffRun = useRef<HandoffCancel | null>(null);
+  const handoffSaveRef = useRef<HTMLButtonElement | null>(null);
+  const handoffDecision = useRef<((accepted: boolean) => void) | null>(null);
+  // The receive panel shows progress, the code to compare and setting names, never the received values.
+  const [handoff, setHandoff] = useState<HandoffProgress | ({ phase: "confirm" } & HandoffConfirmation) | { phase: "address"; message: string } | null>(null);
+  const [handoffAddress, setHandoffAddress] = useState("");
+  // Messages name the settings that were imported, never their values.
+  const [importMessage, setImportMessage] = useState("");
+  const [homeNotice, setHomeNotice] = useState("");
+  // Only a URL being typed can be revealed; the saved one is never shown.
+  const [showPlaylistCharacters, setShowPlaylistCharacters] = useState(false);
+  const [playlistSaved, setPlaylistSaved] = useState(() => Boolean(loadPlaylistUrl()));
   const supportsLocalMediaPicker = runtime.capabilities.supportsLocalMediaPicker;
   const localHomeIndex = 2;
   const settingsHomeIndex = supportsLocalMediaPicker ? 3 : 2;
   const openRoute = (next: AppRoute, backFocus: number) => {
+    setHomeNotice("");
     routeBackFocusRef.current = backFocus;
     setRoute(next);
   };
@@ -157,10 +182,121 @@ export function App() {
     setHomeFocus(localHomeIndex);
   };
   const openPlaylistSetup = () => {
-    setPlaylistDraft(loadPlaylistUrl());
+    // Start empty: a masked saved URL cannot be edited usefully, and an empty
+    // field lets the new one be typed with its characters visible.
+    setPlaylistDraft("");
+    setShowPlaylistCharacters(false);
+    setPlaylistSaved(Boolean(loadPlaylistUrl()));
     setPlaylistError("");
+    setImportMessage("");
+    setHomeNotice("");
     setPlaylistSetupOpen(true);
     setRoute("home");
+  };
+  /**
+   * Reads substream.txt / substream.json from a USB drive and saves its
+   * values on this device, exactly as if they had been typed here.
+   */
+  const importSettingsFromUsb = async () => {
+    if (!settingsFile || importBusyRef.current) return;
+    importBusyRef.current = true;
+    setPlaylistError("");
+    setImportMessage(translate("Reading the USB drive…", language));
+    const read = await settingsFile.read().catch(() => ({ status: "unavailable" as const }));
+    importBusyRef.current = false;
+    const { message, imported } = applySettingsFile(read, { savePlaylistUrl, saveOpenSubtitlesApiKey, saveTmdbCredentials }, (text) => translate(text, language));
+    const saved = Boolean(loadPlaylistUrl());
+    setPlaylistSaved(saved);
+    if (imported.length && saved) {
+      setPlaylistDraft("");
+      setShowPlaylistCharacters(false);
+      setImportMessage("");
+      setHomeNotice(message);
+      setPlaylistSetupOpen(false);
+    } else {
+      setImportMessage(message);
+    }
+  };
+  /**
+   * Receives the playlist address and API keys from the Substream TV helper
+   * on the viewer's computer, after the viewer confirms the code there, and
+   * saves them on this device exactly as if they had been typed here.
+   */
+  const receiveFromComputer = async (address?: string) => {
+    if (!settingsHandoff || handoffRun.current) return;
+    const run: HandoffCancel = { cancelled: false };
+    handoffRun.current = run;
+    setPlaylistError("");
+    setImportMessage("");
+    const outcome: HandoffOutcome = await receiveSettings({
+      port: settingsHandoff,
+      store: { savePlaylistUrl, saveOpenSubtitlesApiKey, saveTmdbCredentials },
+      cancel: run,
+      onProgress: (progress) => { if (!run.cancelled) setHandoff(progress); },
+      confirm: (details) => new Promise<boolean>((resolve) => {
+        if (run.cancelled) return resolve(false);
+        handoffDecision.current = resolve;
+        setHandoff({ phase: "confirm", ...details });
+      }),
+      ...(address !== undefined ? { address } : {}),
+    }).catch((): HandoffOutcome => ({ status: "failed" }));
+    handoffRun.current = null;
+    if (outcome.status === "cancelled") return;
+    if (outcome.status === "no-address" || outcome.status === "not-found") {
+      setHandoff({ phase: "address", message: translate(outcome.status === "no-address"
+        ? "This TV cannot look for the helper by itself. Enter the computer address the helper shows."
+        : "The helper was not found. Check that it is open on a computer on this network and waiting for the TV, or enter the computer address it shows.", language) });
+      return;
+    }
+    setHandoff(null);
+    setTimeout(() => handoffRef.current?.focus(), 0);
+    if (outcome.status === "saved") {
+      const names = (fields: Parameters<typeof settingNames>[0]) => settingNames(fields, (text) => translate(text, language));
+      const message = [
+        `${translate("Received from the computer:", language)} ${names(outcome.saved)}.`,
+        outcome.invalid.length ? `${translate("Not imported because the value is not valid:", language)} ${names(outcome.invalid)}.` : "",
+      ].filter(Boolean).join(" ");
+      const saved = Boolean(loadPlaylistUrl());
+      setPlaylistSaved(saved);
+      if (saved) {
+        setPlaylistDraft("");
+        setShowPlaylistCharacters(false);
+        setHomeNotice(message);
+        setPlaylistSetupOpen(false);
+      } else {
+        setImportMessage(message);
+      }
+      return;
+    }
+    setImportMessage(translate(outcome.status === "declined" ? "The settings were not sent. Choose Send on the computer only when both codes match."
+      : outcome.status === "expired" ? "The helper stopped waiting. Start again on the computer and on this TV."
+        : outcome.status === "nothing-to-save" ? "The computer sent no settings Substream can save."
+          : "Receiving the settings failed. Try again.", language));
+  };
+  const decideHandoff = (accepted: boolean) => {
+    const decide = handoffDecision.current;
+    handoffDecision.current = null;
+    decide?.(accepted);
+  };
+  const cancelHandoff = () => {
+    decideHandoff(false);
+    if (handoffRun.current) handoffRun.current.cancelled = true;
+    handoffRun.current = null;
+    setHandoff(null);
+    setTimeout(() => handoffRef.current?.focus(), 0);
+  };
+  const handoffPhase = handoff?.phase;
+  useEffect(() => {
+    if (handoffPhase === "address") handoffAddressRef.current?.focus();
+    else if (handoffPhase === "confirm") handoffSaveRef.current?.focus();
+    else if (handoffPhase) handoffCancelRef.current?.focus();
+  }, [handoffPhase]);
+  const cancelPlaylistSetup = () => {
+    setPlaylistDraft("");
+    setShowPlaylistCharacters(false);
+    setPlaylistError("");
+    setImportMessage("");
+    setPlaylistSetupOpen(false);
   };
   const saveHomePlaylist = (event: FormEvent) => {
     event.preventDefault();
@@ -170,40 +306,55 @@ export function App() {
       playlistInputRef.current?.focus();
       return;
     }
+    if (!/^https?:\/\/[^\s/]+\S*$/i.test(url)) {
+      setPlaylistError("The playlist URL must start with http:// or https:// and contain no spaces.");
+      playlistInputRef.current?.focus();
+      return;
+    }
     savePlaylistUrl(url);
-    setPlaylistDraft(url);
+    setPlaylistDraft("");
+    setShowPlaylistCharacters(false);
+    setPlaylistSaved(true);
     setPlaylistError("");
     setPlaylistSetupOpen(false);
   };
   useEffect(() => {
     if (route !== "home") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (playlistSetupOpen && handoff) {
+        if (isBackKey(event)) {
+          if (runtime.input.isKeyboardVisible?.()) return;
+          event.preventDefault();
+          cancelHandoff();
+          return;
+        }
+        const key = normalizedRemoteKey(event);
+        const order = [handoffAddressRef.current, handoffConnectRef.current, handoffSaveRef.current, handoffCancelRef.current]
+          .filter((control): control is HTMLInputElement | HTMLButtonElement => control !== null);
+        const index = order.indexOf(document.activeElement as HTMLButtonElement);
+        if ((key === "ArrowDown" || key === "ArrowUp") && index >= 0) {
+          event.preventDefault();
+          order[Math.max(0, Math.min(order.length - 1, index + (key === "ArrowDown" ? 1 : -1)))]?.focus();
+        }
+        return;
+      }
       if (playlistSetupOpen) {
         if (isBackKey(event)) {
           if (runtime.input.isKeyboardVisible?.()) return;
           event.preventDefault();
-          runtime.input.platformBack?.();
+          // With a playlist already saved, Back returns to the app instead
+          // of leaving it.
+          if (playlistSaved) cancelPlaylistSetup();
+          else runtime.input.platformBack?.();
           return;
         }
         const key = normalizedRemoteKey(event);
-        if (key === "ArrowDown" && document.activeElement === localHomeActionRef.current) {
+        const order = [localHomeActionRef.current, playlistInputRef.current, playlistShowRef.current, playlistSaveRef.current, playlistCancelRef.current, usbImportRef.current, handoffRef.current, setupSettingsRef.current]
+          .filter((control): control is HTMLInputElement | HTMLButtonElement => control !== null);
+        const index = order.indexOf(document.activeElement as HTMLButtonElement);
+        if ((key === "ArrowDown" || key === "ArrowUp") && index >= 0) {
           event.preventDefault();
-          playlistInputRef.current?.focus();
-        } else if (key === "ArrowDown" && document.activeElement === playlistInputRef.current) {
-          event.preventDefault();
-          playlistSaveRef.current?.focus();
-        } else if (key === "ArrowDown" && document.activeElement === playlistSaveRef.current) {
-          event.preventDefault();
-          setupSettingsRef.current?.focus();
-        } else if (key === "ArrowUp" && document.activeElement === setupSettingsRef.current) {
-          event.preventDefault();
-          playlistSaveRef.current?.focus();
-        } else if (key === "ArrowUp" && document.activeElement === playlistSaveRef.current) {
-          event.preventDefault();
-          playlistInputRef.current?.focus();
-        } else if (key === "ArrowUp" && document.activeElement === playlistInputRef.current) {
-          event.preventDefault();
-          (localHomeActionRef.current ?? playlistInputRef.current)?.focus();
+          order[Math.max(0, Math.min(order.length - 1, index + (key === "ArrowDown" ? 1 : -1)))]?.focus();
         } else if (key === "Enter" && document.activeElement === localHomeActionRef.current) {
           event.preventDefault();
           openLocalPicker();
@@ -229,7 +380,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     if (!isTouchProfile) window.requestAnimationFrame(() => (playlistSetupOpen ? (localHomeActionRef.current ?? playlistInputRef.current) : cardRefs.current[homeFocus])?.focus());
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [homeFocus, playlistSetupOpen, route, supportsLocalMediaPicker, runtime]);
+  }, [homeFocus, playlistSaved, playlistSetupOpen, route, supportsLocalMediaPicker, runtime, handoff]);
   const backToHome = (focus: number) => { setHomeFocus(focus); setRoute("home"); };
   const loading = <RouteLoading onBack={leaveWhileLoading} />;
   const lazyScreen = (children: ReactNode) => <RouteErrorBoundary onBack={leaveWhileLoading}><Suspense fallback={loading}>{children}</Suspense></RouteErrorBoundary>;
@@ -240,14 +391,43 @@ export function App() {
   return <LanguageContext.Provider value={{ language, setLanguage }}><Localized language={language}><main className="app-home">
     <div className="home-brand" aria-hidden="true"><img src="./branding/substream-icon.png" alt="" /><strong>Substream</strong></div>
     <section className="home-content" aria-label={playlistSetupOpen ? "Set up your playlist" : "Choose what to watch"}>
-      {playlistSetupOpen ? <form className="home-playlist-setup" onSubmit={saveHomePlaylist}>
+      {playlistSetupOpen && handoff ? <form className="home-playlist-setup" onSubmit={(event) => { event.preventDefault(); if (handoff.phase === "address") void receiveFromComputer(handoffAddress.trim()); }}>
+        <h1>Receive settings from a computer</h1>
+        {handoff.phase === "searching" && <p role="status">Looking for the Substream TV helper on this network…</p>}
+        {handoff.phase === "code" && <>
+          <p>Check that the TV helper shows this code, then choose Send on the computer.</p>
+          <p className="home-handoff-code" role="status">{`${handoff.code.slice(0, 3)} ${handoff.code.slice(3)}`}</p>
+          <p className="hint">{handoff.helperName}</p>
+        </>}
+        {handoff.phase === "confirm" && <>
+          <p role="status">{`${translate("Received from", language)} ${handoff.helperName}: ${settingNames(handoff.fields, (text) => translate(text, language))}.`}</p>
+          <p className="home-handoff-code">{`${handoff.code.slice(0, 3)} ${handoff.code.slice(3)}`}</p>
+          <p>Save only if the TV helper on your computer showed this same code. Saving replaces the settings already on this TV.</p>
+          {handoff.invalid.length > 0 && <p className="hint">{`${translate("Not imported because the value is not valid:", language)} ${settingNames(handoff.invalid, (text) => translate(text, language))}.`}</p>}
+          <button type="button" ref={handoffSaveRef} onClick={() => decideHandoff(true)}>Save settings</button>
+        </>}
+        {handoff.phase === "address" && <>
+          <p role="status">{handoff.message}</p>
+          <label htmlFor="home-handoff-address">Computer address</label>
+          <input id="home-handoff-address" type="text" inputMode="decimal" autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="192.168.1.20" value={handoffAddress} onChange={(event) => setHandoffAddress(event.target.value)} ref={handoffAddressRef} />
+          <button type="submit" ref={handoffConnectRef}>Connect</button>
+        </>}
+        <button type="button" ref={handoffCancelRef} onClick={cancelHandoff}>Cancel</button>
+      </form> : playlistSetupOpen ? <form className="home-playlist-setup" onSubmit={saveHomePlaylist}>
         <h1>Connect your IPTV playlist</h1>
-        <p>Enter your M3U playlist URL to use Live TV and Video-On-Demand.</p>
+        <p>{playlistSaved ? "A playlist is already saved on this device. Enter a new M3U playlist URL to replace it." : "Enter your M3U playlist URL to use Live TV and Video-On-Demand."}</p>
         <label htmlFor="home-playlist-url">M3U playlist URL</label>
-        <input id="home-playlist-url" type="password" value={playlistDraft} onChange={(event) => setPlaylistDraft(event.target.value)} autoComplete="off" ref={playlistInputRef} />
+        <input id="home-playlist-url" type={showPlaylistCharacters ? "url" : "password"} inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="http://" value={playlistDraft} onChange={(event) => setPlaylistDraft(event.target.value)} autoComplete="off" ref={playlistInputRef} />
+        <button type="button" aria-pressed={showPlaylistCharacters} ref={playlistShowRef} onClick={() => setShowPlaylistCharacters((shown) => !shown)}>{showPlaylistCharacters ? "Hide characters" : "Show characters"}</button>
         {supportsLocalMediaPicker && <button type="button" onClick={openLocalPicker} ref={localHomeActionRef}>Open local video file</button>}
         <button type="submit" ref={playlistSaveRef}>Save playlist</button>
+        {playlistSaved && <button type="button" ref={playlistCancelRef} onClick={cancelPlaylistSetup}>Cancel</button>}
+        {settingsFile && <button type="button" ref={usbImportRef} onClick={() => { void importSettingsFromUsb(); }}>Import settings from USB</button>}
+        {settingsHandoff && <button type="button" ref={handoffRef} onClick={() => { void receiveFromComputer(); }}>Receive settings from computer</button>}
         <button type="button" ref={setupSettingsRef} onClick={() => { openRoute("settings", settingsHomeIndex); setHomeFocus(settingsHomeIndex); }}>{runtime.capabilities.supportsCompanion ? "Settings and TV pairing" : "Settings"}</button>
+        {settingsFile && <p className="hint home-usb-import-hint">On a computer, save the playlist address and API keys in a file named substream.txt on a USB drive, then import it here. The file is read on this TV and not sent anywhere.</p>}
+        {settingsHandoff && <p className="hint home-usb-import-hint">Or open the Substream TV helper on a computer on this network and choose Send to TV there. Nothing is sent until you confirm the code on the computer.</p>}
+        {importMessage && <p className="home-import-status" role="status">{importMessage}</p>}
         {playlistError && <p className="error" role="alert">{playlistError}</p>}
       </form> : <div className="home-cards">
         <button className={`home-card ${homeFocus === 0 ? remoteFocusClass : ""}`} type="button" ref={(element) => { cardRefs.current[0] = element; }} onFocus={() => setHomeFocus(0)} onClick={() => openRoute("live", 0)}><strong>Live TV</strong></button>
@@ -255,6 +435,7 @@ export function App() {
         {supportsLocalMediaPicker && <button className={`home-card ${homeFocus === localHomeIndex ? remoteFocusClass : ""}`} type="button" ref={(element) => { cardRefs.current[localHomeIndex] = element; }} onFocus={() => setHomeFocus(localHomeIndex)} onClick={openLocalPicker}><strong>Open local video file</strong></button>}
         <button className={`home-card ${homeFocus === settingsHomeIndex ? remoteFocusClass : ""}`} type="button" ref={(element) => { cardRefs.current[settingsHomeIndex] = element; }} onFocus={() => setHomeFocus(settingsHomeIndex)} onClick={() => openRoute("settings", settingsHomeIndex)}><strong>Settings</strong></button>
       </div>}
+      {!playlistSetupOpen && homeNotice && <p className="home-notice" role="status">{homeNotice}</p>}
       {supportsLocalMediaPicker && <input ref={localFileInputRef} className="sr-only" type="file" accept="video/*,.mkv,.mp4,.m4v,.mov,.webm,.avi,.ts,.m2ts,.mpg,.mpeg" onChange={acceptLocalFile} aria-label="Choose a local video file" />}
     </section>
   </main></Localized></LanguageContext.Provider>;

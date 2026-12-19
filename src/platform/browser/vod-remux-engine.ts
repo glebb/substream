@@ -182,6 +182,9 @@ export function installVodRemuxWorker(scope: VodRemuxWorkerScope): void {
       && request.rangeRequestBytes! >= MIN_READ_AHEAD_BYTES && request.rangeRequestBytes! <= MAX_READ_AHEAD_BYTES
       ? request.rangeRequestBytes! : undefined;
     const rangeBytes = readAheadBytes ?? SOURCE_RANGE_BYTES;
+    const adaptiveMaxBytes = readAheadBytes && Number.isSafeInteger(request.maxRangeRequestBytes)
+      && request.maxRangeRequestBytes! > readAheadBytes && request.maxRangeRequestBytes! <= MAX_READ_AHEAD_BYTES
+      ? request.maxRangeRequestBytes! : undefined;
     let mediaSource: Source;
     if (file) {
       // The user's file is sliced in place inside this worker. Its bytes and
@@ -192,6 +195,7 @@ export function installVodRemuxWorker(scope: VodRemuxWorkerScope): void {
         ...(abort?.signal ? { signal: abort.signal } : {}),
         // The app-buffer profile also keeps its buffer across a dropped request.
         ...(readAheadBytes ? { maxRequestBytes: readAheadBytes, minRequestBytes: readAheadBytes, retryTransientFailures: true } : {}),
+        ...(adaptiveMaxBytes ? { adaptiveMaxRequestBytes: adaptiveMaxBytes } : {}),
       });
       mediaSource = new CustomSource({
         getSize: () => source!.getSize(),
@@ -302,7 +306,7 @@ export function installVodRemuxWorker(scope: VodRemuxWorkerScope): void {
     });
 
     progressTimer = setInterval(() => {
-      if (!disposed) scope.postMessage({ type: "progress", phase: activeReads > 0 ? "downloading" : waitingForCredit ? "waiting" : "remuxing", ...(source ? { downloadedBytes: source.downloadedBytes } : {}) });
+      if (!disposed) scope.postMessage({ type: "progress", phase: activeReads > 0 ? "downloading" : waitingForCredit ? "waiting" : "remuxing", ...(source ? { downloadedBytes: source.downloadedBytes, requestBytes: source.currentRequestBytes } : {}) });
     }, 1000);
     const videoSource = new EncodedVideoPacketSource(videoCodec);
     const audioSource = convertAudio ? new AudioSampleSource({ codec: "aac", bitrate: audioBitrate }) : new EncodedAudioPacketSource(audioCodec);

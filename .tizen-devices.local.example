@@ -1,4 +1,5 @@
 # Copy this file to .tizen-devices.local and update the addresses for your TVs.
-# The local file is ignored by Git.
-TIZEN3_TV_IP=192.168.1.39
-TIZEN6_TV_IP=192.168.1.108
+# The local file is ignored by Git. Both TVs receive the same package; the
+# names only select the target of `npm run deploy tizen3` / `tizen6`.
+TIZEN3_TV_IP=192.0.2.39
+TIZEN6_TV_IP=192.0.2.108

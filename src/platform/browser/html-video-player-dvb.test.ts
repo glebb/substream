@@ -2,24 +2,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HtmlVideoPlayer } from "./html-video-player.ts";
 import { LIVE_DVB_MAX_FRAGMENT_BYTES, type LiveDvbWorkerRequest, type LiveDvbWorkerResponse, type WorkerPort } from "./live-dvb-worker-protocol.ts";
 
-const hlsHarness = vi.hoisted(() => ({ instance: null as any }));
+const hlsHarness = vi.hoisted(() => ({ instance: null as any, complete: null as null | ((...values: unknown[]) => void) }));
 vi.mock("hls.js", () => {
   class MockHls {
     static Events = { ERROR: "error", FRAG_LOADED: "frag-loaded", FRAG_DECRYPTED: "frag-decrypted", SUBTITLE_TRACKS_UPDATED: "subtitle-tracks-updated", SUBTITLE_TRACK_SWITCH: "subtitle-track-switch" };
     static isSupported = () => true;
+    // Stands in for hls.js's request loader: the test completes the request itself.
+    static DefaultConfig = { loader: class { load(_context: unknown, _config: unknown, callbacks: { onSuccess: (...values: unknown[]) => void }): void { hlsHarness.complete = callbacks.onSuccess; } } };
     readonly handlers = new Map<string, Array<(event: string, data: Record<string, unknown>) => void>>();
     readonly off = vi.fn((event: string, callback: (event: string, data: Record<string, unknown>) => void) => this.handlers.set(event, (this.handlers.get(event) ?? []).filter((fn) => fn !== callback)));
     readonly on = vi.fn((event: string, callback: (event: string, data: Record<string, unknown>) => void) => this.handlers.set(event, [...(this.handlers.get(event) ?? []), callback]));
     readonly destroy = vi.fn();
     constructor(readonly config: Record<string, unknown>) { hlsHarness.instance = this; }
-    loadSource(): void {}
+    readonly loadSource = vi.fn();
     attachMedia(): void {}
     emit(event: string, data: Record<string, unknown>): void { for (const callback of this.handlers.get(event) ?? []) callback(event, data); }
   }
   return { default: MockHls };
 });
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); hlsHarness.instance = null; });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); hlsHarness.instance = null; hlsHarness.complete = null; });
 
 describe("HtmlVideoPlayer isolated DVB path", () => {
   it("disposes a worker that does not acknowledge fragment work before the watchdog", async () => {
@@ -161,6 +163,55 @@ describe("HtmlVideoPlayer isolated DVB path", () => {
     expect(states).not.toContain("error");
     expect(video.pause).not.toHaveBeenCalled();
     expect(windowListeners.size).toBe(0);
+    player.destroy();
+  });
+
+  it.each([
+    { name: "scans the segment copy kept before hls.js hands the bytes to its own worker", workerPath: "assets/hls.worker.js", scanned: 1 },
+    { name: "keeps no copy when hls.js demuxes on the page", workerPath: undefined, scanned: 0 },
+  ])("$name", async ({ workerPath, scanned }) => {
+    const video = {
+      src: "", currentTime: 0, duration: Infinity, paused: false, readyState: 4,
+      play: vi.fn(async () => undefined), pause: vi.fn(), load: vi.fn(), canPlayType: () => "",
+      addEventListener: vi.fn(), removeEventListener: vi.fn(), removeAttribute: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), querySelectorAll: () => [],
+      textTracks: { addEventListener: vi.fn(), removeEventListener: vi.fn(), length: 0 },
+    } as unknown as HTMLVideoElement;
+    const canvas = { style: {}, width: 0, height: 0, setAttribute: vi.fn(), getContext: vi.fn(() => ({ clearRect: vi.fn(), putImageData: vi.fn() })), remove: vi.fn() };
+    vi.stubGlobal("document", { createElement: vi.fn(() => canvas), body: { appendChild: vi.fn() } });
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const posted: LiveDvbWorkerRequest[] = [];
+    const worker: WorkerPort = { postMessage: (message) => { posted.push(message); }, addEventListener: vi.fn(), removeEventListener: vi.fn(), terminate: vi.fn() };
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const player = new HtmlVideoPlayer(video, () => worker, workerPath);
+    player.setLiveSubtitleMode(true);
+    player.load("https://example.invalid/live.m3u8");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const hls = hlsHarness.instance;
+    // The provider address goes to hls.js on this device and nowhere else.
+    expect(hls.loadSource.mock.calls).toEqual([["https://example.invalid/live.m3u8"]]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.stringify(posted)).not.toContain("example.invalid");
+    expect(hls.config.workerPath).toBe(workerPath);
+    expect(hls.config.enableInterstitialPlayback).toBe(false);
+
+    const fragment = { type: "main", start: 8 };
+    const bytes = new Uint8Array(188 * 4).fill(0xff);
+    for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
+    const delivered = vi.fn();
+    const Loader = hls.config.fLoader as new (config: unknown) => { load(context: unknown, config: unknown, callbacks: unknown): void };
+    new Loader({}).load({ frag: fragment }, {}, { onSuccess: delivered });
+    hlsHarness.complete!({ data: bytes.buffer }, {}, { frag: fragment }, null);
+    expect(delivered).toHaveBeenCalledOnce();
+    // A transferred buffer reads as empty on the page.
+    hls.emit("frag-loaded", { payload: new ArrayBuffer(0), frag: fragment });
+
+    const fragments = posted.filter((message) => message.type === "fragment") as Array<Extract<LiveDvbWorkerRequest, { type: "fragment" }>>;
+    expect(fragments).toHaveLength(scanned);
+    if (scanned) expect(fragments[0]).toMatchObject({ startSeconds: 8, buffer: { byteLength: bytes.length } });
+    expect(JSON.stringify(posted.map((message) => message.type === "fragment" ? { ...message, buffer: undefined } : message))).not.toContain("example.invalid");
+    expect(fetchSpy).not.toHaveBeenCalled();
     player.destroy();
   });
 });

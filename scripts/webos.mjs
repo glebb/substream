@@ -27,7 +27,7 @@ export function webosModeConflict(environment, personal) {
   if (personal && environment.PUBLIC_BUILD === "1") return "personal and public build modes cannot be combined";
   if (!personal && environment.PERSONAL_BUILD === "1") return "personal mode requires the explicit personal webOS command";
   if (environment.CHROMIUM47_PREVIEW === "1") return "Chromium 47 preview proxy mode is not supported for webOS builds";
-  if (environment.TIZEN_COMPAT_TARGET) return "Tizen compatibility mode is not supported for webOS builds";
+  if (environment.TIZEN_BUILD === "1") return "Tizen build mode is not supported for webOS builds";
   return "";
 }
 
@@ -37,7 +37,7 @@ export function createWebosBuildEnvironment(environment = process.env, personal 
     if (name.startsWith("VITE_")) delete clean[name];
   }
   delete clean.CHROMIUM47_PREVIEW;
-  delete clean.TIZEN_COMPAT_TARGET;
+  delete clean.TIZEN_BUILD;
   if (personal) {
     delete clean.PUBLIC_BUILD;
     clean.PERSONAL_BUILD = "1";

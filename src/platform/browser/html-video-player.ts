@@ -38,6 +38,8 @@ export interface BufferedVodStreamingProfile {
   startupBufferSeconds?: number;
   /** Provider range request size with read-ahead. */
   rangeRequestBytes?: number;
+  /** Upper bound when read-ahead grows with measured speed. */
+  maxRangeRequestBytes?: number;
 }
 
 export interface HtmlVideoBackgroundSnapshot {
@@ -106,6 +108,7 @@ function createAudioFragmentLoader(
   Hls: typeof import("hls.js").default,
   processor: LiveAudioTsProcessor,
   onTracksChanged: () => void,
+  onFragmentData?: (fragment: object, data: ArrayBuffer) => void,
 ): import("hls.js").FragmentLoaderConstructor {
   const BaseLoader = Hls.DefaultConfig.loader;
   class AudioFragmentLoader extends BaseLoader {
@@ -117,6 +120,8 @@ function createAudioFragmentLoader(
           if (response.data instanceof ArrayBuffer) {
             response.data = processLiveAudioFragment(response.data, processor);
             onTracksChanged();
+            const fragment = (loadedContext as { frag?: object }).frag;
+            if (fragment && onFragmentData) { try { onFragmentData(fragment, response.data as ArrayBuffer); } catch { /* Subtitles never block playback. */ } }
           }
           success(response, stats, loadedContext, networkDetails);
         },
@@ -146,6 +151,7 @@ export class HtmlVideoPlayer implements MediaPlayer {
   private dvbCaptureFragment: { payload: ArrayBuffer; startSeconds: number; nextOffset: number; byteLength: number } | undefined;
   private dvbPendingFragments: Array<{ payload: ArrayBuffer; startSeconds: number; nextOffset: number; byteLength: number }> = [];
   private dvbSeenFragments = new WeakSet<object>();
+  private dvbFragmentCopies = new WeakMap<object, ArrayBuffer>();
   private selectedNativeSubtitleTrack: TextTrack | undefined;
   private loadGeneration = 0;
   private subtitleObjectUrl: string | undefined;
@@ -195,7 +201,12 @@ export class HtmlVideoPlayer implements MediaPlayer {
   private nativeVodFallbackCode = "";
   private bufferedVodActive = false;
 
-  constructor(private readonly video: HTMLVideoElement, private readonly workerFactory?: () => WorkerPort) {
+  constructor(
+    private readonly video: HTMLVideoElement,
+    private readonly workerFactory?: () => WorkerPort,
+    /** URL of hls.js's worker script; without it hls.js demuxes on the page. */
+    private readonly hlsWorkerPath?: string,
+  ) {
     this.eventListeners = [
       ["loadstart", () => this.emit("loading")],
       ["playing", () => { this.clearBufferingTimer(); this.emit("playing"); }],
@@ -363,6 +374,7 @@ export class HtmlVideoPlayer implements MediaPlayer {
           ...(bufferedProfile.splitTracks ? { splitTracks: true } : {}),
           ...(bufferedProfile.startupBufferSeconds !== undefined ? { startupBufferSeconds: bufferedProfile.startupBufferSeconds } : {}),
           ...(bufferedProfile.rangeRequestBytes !== undefined ? { rangeRequestBytes: bufferedProfile.rangeRequestBytes } : {}),
+          ...(bufferedProfile.maxRangeRequestBytes !== undefined ? { maxRangeRequestBytes: bufferedProfile.maxRangeRequestBytes } : {}),
         } : {}),
         onError: (reason, audioCodec, playheadSeconds) => {
           if (generation !== this.loadGeneration || this.remuxSession !== session) return;
@@ -437,10 +449,14 @@ export class HtmlVideoPlayer implements MediaPlayer {
         // busy transport streams cannot make the controls unresponsive.
         const hls = new Hls({
           enableWorker: true,
+          ...(this.hlsWorkerPath ? { workerPath: this.hlsWorkerPath } : {}),
           // Some provider streams advertise malformed subtitle renditions that
           // make hls.js's parser block browser playback. Browser embedded-track
           // support stays conservative; Tizen discovers its native tracks.
           lowLatencyMode: false,
+          // Live channels carry no interstitials, and that controller assumes
+          // play() returns a promise, which Chromium 47 does not.
+          enableInterstitialPlayback: false,
           enableWebVTT: false,
           enableIMSC1: false,
           enableCEA708Captions: false,
@@ -452,7 +468,11 @@ export class HtmlVideoPlayer implements MediaPlayer {
           maxBufferLength: 60,
           maxMaxBufferLength: 120,
           backBufferLength: 30,
-          ...(Hls.DefaultConfig?.loader ? { fLoader: createAudioFragmentLoader(Hls, this.liveAudioTs, () => this.emitAudioTracksChanged()) } : {}),
+          ...(Hls.DefaultConfig?.loader ? { fLoader: createAudioFragmentLoader(Hls, this.liveAudioTs, () => this.emitAudioTracksChanged(),
+            // With its own worker script hls.js hands each segment's bytes to
+            // that worker, leaving an empty buffer here. Keep the part the
+            // subtitle scanner reads before that happens.
+            this.hlsWorkerPath ? (fragment, data) => this.keepDvbFragmentCopy(fragment, data) : undefined) } : {}),
         });
         this.hls = hls;
         if (this.liveSubtitleMode) {
@@ -576,6 +596,7 @@ export class HtmlVideoPlayer implements MediaPlayer {
       const stats = this.remuxSession.getDownloadStats?.();
       if (stats?.downloadBitsPerSecond !== undefined) info.appDownloadBitrate = stats.downloadBitsPerSecond;
       if (stats?.averageBitsPerSecond !== undefined) info.sourceAverageBitrate = stats.averageBitsPerSecond;
+      if (stats?.requestBytes !== undefined) info.appRequestBytes = stats.requestBytes;
     }
     else if (this.nativeVodFallbackUrl !== undefined && this.nativeVodFallbackUrl === this.sourceUrl) {
       info.playbackEngine = "TV player (fallback)";
@@ -1240,17 +1261,21 @@ export class HtmlVideoPlayer implements MediaPlayer {
         // FRAG_DECRYPTED fires for main-media payloads.
         if (this.dvbSeenFragments.has(fragment)) return;
         this.dvbSeenFragments.add(fragment);
+        const kept = this.dvbFragmentCopies.get(fragment);
+        this.dvbFragmentCopies.delete(fragment);
+        const payload = data.payload.byteLength > 0 ? data.payload : kept;
+        if (!payload) return;
         if (import.meta.env.DEV && typeof window !== "undefined" && window.location?.search && new URLSearchParams(window.location.search).has("mediaDebug")) {
-          console.info(`[live-dvb] ${JSON.stringify({ bytes: data.payload.byteLength, pending: this.dvbPendingFragments.length, busy: !!this.dvbCaptureFragment, skipped: data.payload.byteLength > DVB_MAX_CAPTURED_FRAGMENT_BYTES })}`);
+          console.info(`[live-dvb] ${JSON.stringify({ bytes: payload.byteLength, pending: this.dvbPendingFragments.length, busy: !!this.dvbCaptureFragment, skipped: payload.byteLength > DVB_MAX_CAPTURED_FRAGMENT_BYTES })}`);
         }
-        if (data.payload.byteLength > DVB_MAX_CAPTURED_FRAGMENT_BYTES) {
+        if (payload.byteLength > DVB_MAX_CAPTURED_FRAGMENT_BYTES) {
           return;
         }
         const capture = {
-          payload: data.payload,
+          payload,
           startSeconds: Number(fragment.start) || 0,
           nextOffset: 0,
-          byteLength: data.payload.byteLength,
+          byteLength: payload.byteLength,
         };
         // A busy worker must not silently lose the next live subtitle segment.
         // Bound the backlog and prefer the newest segments if playback outruns us.
@@ -1268,6 +1293,11 @@ export class HtmlVideoPlayer implements MediaPlayer {
     } catch {
       this.disposeDvbSubtitlePath();
     }
+  }
+
+  private keepDvbFragmentCopy(fragment: object, data: ArrayBuffer): void {
+    if (!this.dvbWorker || data.byteLength === 0 || data.byteLength > DVB_MAX_CAPTURED_FRAGMENT_BYTES) return;
+    this.dvbFragmentCopies.set(fragment, data.slice(0));
   }
 
   private onDvbWorkerMessage(message: LiveDvbWorkerResponse): void {
@@ -1328,6 +1358,7 @@ export class HtmlVideoPlayer implements MediaPlayer {
     this.dvbCaptureFragment = undefined;
     this.dvbPendingFragments = [];
     this.dvbSeenFragments = new WeakSet<object>();
+    this.dvbFragmentCopies = new WeakMap<object, ArrayBuffer>();
     const hls = this.hls as HlsSubtitleController | undefined;
     for (const [event, listener] of this.dvbHlsListeners) {
       try { hls?.off?.(event, listener); } catch { /* Subtitle cleanup must not affect playback. */ }

@@ -1,5 +1,5 @@
 export function readDeviceIp(options: {
-  variant: "tizen3" | "tizen6";
+  device: "tizen3" | "tizen6";
   environment?: Record<string, string | undefined>;
   configurationPath: string;
 }): string | undefined;

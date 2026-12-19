@@ -46,7 +46,7 @@ describe("VOD remux worker", () => {
     worker.send({ type: "start", url: "https://media.synthetic.invalid/movie.mkv?token=synthetic-secret", startSeconds: 0 });
     await worker.waitFor(message => message.type === "chunk");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(worker.messages.filter(message => message.type === "progress")).toEqual([{ type: "progress", phase: "waiting", downloadedBytes: expect.any(Number) }]);
+    expect(worker.messages.filter(message => message.type === "progress")).toEqual([{ type: "progress", phase: "waiting", downloadedBytes: expect.any(Number), requestBytes: expect.any(Number) }]);
     expect(JSON.stringify(worker.messages)).not.toContain("synthetic-secret");
     worker.send({ type: "dispose" });
     await vi.advanceTimersByTimeAsync(3000);

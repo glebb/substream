@@ -78,6 +78,12 @@ only an allowlist of runtime/path/key-store environment variables. Their raw
 output is suppressed. Deployment settings are not compiled into the app, and
 package auditing rejects `.env` and `.local` records. See [LG setup](../webos/README.md).
 
+## Samsung Tizen packaged builds and signing
+
+The clean Tizen package (`npm run package:tizen`, also published as a ready-signed release) uses public build mode and ignores `.env` defaults. Its packaging rejects `.env`, `.local`, certificate and old build files, and fails if any value of the private `.env` / `.env.live-relay` settings appears in the package, reporting only the setting's name. Explicit personal Tizen packages may embed operator-provided defaults under the private-personal-build allowance above; they go to the ignored `tizen/personal-packages/`, contain recoverable credentials and must not be published. Tizen Studio's `tizen` and `sdb` receive only an allowlist of runtime environment variables.
+
+Packages are signed with a deliberately public community author key (see [certificates](../certificates/README.md)). A package signature therefore identifies the app, not a trusted publisher: anyone holding the public key can sign a package that a TV accepts as a Substream update, and that update could read the credentials saved on that TV. Installation requires the TV's Developer Mode and comes from its configured Host PC address, an IP check rather than authentication. Do not describe the signature as protection for saved credentials; tell users to install only packages built from this repository or downloaded from its releases. `SHA256SUMS` checks download integrity, not who published it. Releases also carry `SHA256SUMS.sig`, the maintainer's Ed25519 signature over the release tag and `SHA256SUMS`, checked against the pinned key in `certificates/substream-release-signing.pub`. Installers must verify it and refuse unsigned releases. It identifies the publisher of a download; it does not stop another package signed with the public author key from being installed on a Developer Mode TV.
+
 ## Android packaged builds and deployment tooling
 
 Android settings and catalogue remain device-owned. Runtime provider/API requests use a native HTTP(S) bridge that connects from the device directly to the requested host; Media3 requests provider media from the device. Android companion authentication remains separate from provider/API credentials, and live subtitle relay is disabled. This routing must be checked with synthetic credentials whenever it changes.
@@ -97,6 +103,48 @@ feed. It accepts no configurable destination, rejects query strings and
 non-read methods, strips caller headers and bodies, and suppresses upstream
 cookies. Client guide requests omit credentials and referrers. This public
 data bridge does not authorize any provider/API credential forwarding.
+
+On Samsung TVs the playlist setup screen can import these settings from a
+`substream.txt` or `substream.json` file on a USB drive. The TV reads the file
+read-only and saves the values through the same device-owned preferences as
+typed entry; the import performs no network request, and its status messages
+name settings, never values. The file is plain text the user created and
+remains readable to anyone holding the drive.
+
+Samsung TVs can also receive these settings from the Substream TV helper
+(`services/tv-helper`), a program the user runs on their own computer. This is
+a transfer between the user's own devices on their local network, like the USB
+drive, and not a Substream service: no hosted, companion or relay service takes
+part, and the helper keeps no copy on disk and writes no logs of the values.
+The values the user types or loads in the helper stay in its memory only while
+a handoff is open (at most ten minutes), and are dropped when the TV confirms
+receipt, when the user stops the handoff or when the helper exits. The page's
+form is cleared after a successful send. The helper's own page and API listen
+on the computer's loopback address and require a per-run token; its handoff
+listener on the local network answers only while a handoff is open, refuses
+requests that carry a web page's `http(s)` origin, and never returns values
+in the clear.
+
+The TV offers a one-time X25519 public key. The helper commits to a random
+nonce, the TV sends its own nonce, and only then does the helper reveal its
+nonce. Both screens show a six-digit code derived from both public keys and
+both nonces. The helper seals the settings to the TV's key with `nacl.box`
+(X25519, XSalsa20-Poly1305) only after the user approves that TV's code in the
+helper, and only one TV per handoff. The TV saves nothing until the user
+confirms on the TV, beside the same code and the names of the received
+settings, that the helper showed that code. Because of the commitment, a
+device on the network posing as the TV or as the helper cannot choose keys or
+nonces that make the two codes agree; each attempt matches by chance with
+probability one in a million and shows on the helper's screen. This depends
+on the user actually comparing the codes: approving without comparing gives
+no protection against such a device. The TV saves the received values through
+the same parser and device-owned preferences as typed entry and USB import,
+and reports back, sealed to the helper's key, only which settings it saved, by
+name. The helper sends values only to the TV it approved; it never contacts
+the provider, OpenSubtitles or TMDb. The helper does not publish the
+computer's name. A device on the network can still see that a handoff is open
+and take up offer slots; limits per address keep it from blocking the real TV
+for long, and the user can stop and start again.
 
 Browser local storage is not an encrypted secret vault. It is accessible to
 code executing with the player's origin, persists across sessions, and is not

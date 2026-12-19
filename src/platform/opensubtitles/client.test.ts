@@ -152,4 +152,21 @@ describe("OpenSubtitlesClient", () => {
     });
     expect((request.mock.calls[0]?.[1] as RequestInit).headers).not.toHaveProperty("Authorization");
   });
+
+  it("checks an API key against OpenSubtitles only, sending it in the Api-Key header", async () => {
+    const response = (status: number) => ({ ok: status >= 200 && status < 300, status, json: async () => ({}), text: async () => "" });
+    const request = vi.fn().mockResolvedValueOnce(response(200)).mockResolvedValueOnce(response(403)).mockResolvedValueOnce(response(401)).mockResolvedValueOnce(response(503));
+    const client = new OpenSubtitlesClient("synthetic-key", request, "https://api.opensubtitles.example/api/v1");
+
+    await expect(client.checkApiKey()).resolves.toBe(true);
+    await expect(client.checkApiKey()).resolves.toBe(false);
+    await expect(client.checkApiKey()).resolves.toBe(false);
+    await expect(client.checkApiKey()).rejects.toMatchObject({ status: 503 });
+
+    for (const [url, init] of request.mock.calls) {
+      expect(url).toBe("https://api.opensubtitles.example/api/v1/discover/popular?languages=en&type=movie");
+      expect(url).not.toContain("synthetic-key");
+      expect(init).toEqual({ headers: { Accept: "application/json", "Api-Key": "synthetic-key" }, method: "GET" });
+    }
+  });
 });

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Substream TV helper</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f4f5f7; color: #1d1f23; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .lede { color: #5b616b; margin: 0 0 24px; }
+  section { background: #fff; border: 1px solid #dfe2e7; border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid #b9bfc9; background: #fff; cursor: pointer; }
+  button.primary { background: #1f5fd1; border-color: #1f5fd1; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=text], select { font: inherit; padding: 6px 9px; border: 1px solid #b9bfc9; border-radius: 7px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; margin: -4px; }
+  .row > * { margin: 4px; }
+  .muted { color: #5b616b; font-size: 13px; }
+  .notice { padding: 10px 12px; border-radius: 7px; background: #fff6e0; border: 1px solid #f0d48a; margin-top: 12px; }
+  .error { background: #fdecec; border-color: #f1b3b3; }
+  .ok { background: #e9f7ee; border-color: #a9dcb8; }
+  .tv { border-top: 1px solid #eceef1; padding: 14px 0 4px; }
+  .tv:first-of-type { border-top: 0; }
+  .tv-name { font-weight: 600; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-weight: 600; margin-bottom: 3px; }
+  .field input { width: 100%; box-sizing: border-box; }
+  .code { font-size: 26px; font-weight: 700; letter-spacing: .12em; }
+  .offer { border-top: 1px solid #eceef1; padding: 10px 0; }
+  ol { margin: 6px 0 0 18px; padding: 0; }
+  code { background: #eef0f3; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Substream TV helper</h1>
+  <p class="lede">Installs the latest signed Substream release on Samsung TVs on this network, and sends them your playlist address and API keys.</p>
+
+  <section>
+    <h2>Release</h2>
+    <div class="row">
+      <select id="channel" aria-label="Release channel">
+        <option value="stable">Stable releases</option>
+        <option value="prerelease">Include prereleases</option>
+      </select>
+      <button id="check-release">Check for the latest release</button>
+    </div>
+    <div id="release" class="muted" style="margin-top:10px"></div>
+  </section>
+
+  <section>
+    <h2>TVs</h2>
+    <div id="sdb"></div>
+    <div class="row">
+      <button id="scan" class="primary">Find TVs</button>
+      <label><input type="checkbox" id="sweep"> Also try every address on this network</label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="manual-ip" placeholder="TV address, e.g. 192.168.1.40" inputmode="decimal" aria-label="TV address">
+      <button id="add-ip">Add TV</button>
+    </div>
+    <div id="scan-status" class="muted" style="margin-top:8px"></div>
+    <div id="tvs" style="margin-top:6px"></div>
+  </section>
+  <section>
+    <h2>Settings for the TV</h2>
+    <p class="muted" style="margin-top:0">Sends the playlist address and API keys to Substream on a TV, so you don't have to type them with the remote. They are sealed for the one TV whose code you confirm, held only in this helper's memory, and dropped once the TV has them.</p>
+    <form id="settings-form" autocomplete="off">
+      <div class="field"><label for="playlistUrl">M3U playlist address</label><input type="password" id="playlistUrl" name="playlistUrl" placeholder="http://" spellcheck="false"></div>
+      <div class="field"><label for="openSubtitlesApiKey">OpenSubtitles API key <span class="muted">(optional)</span></label><input type="password" id="openSubtitlesApiKey" name="openSubtitlesApiKey" spellcheck="false"></div>
+      <div class="field"><label for="tmdbReadAccessToken">TMDb Read Access Token <span class="muted">(optional)</span></label><input type="password" id="tmdbReadAccessToken" name="tmdbReadAccessToken" spellcheck="false"></div>
+      <div class="field"><label for="tmdbApiKey">TMDb API key <span class="muted">(optional)</span></label><input type="password" id="tmdbApiKey" name="tmdbApiKey" spellcheck="false"></div>
+      <div class="row">
+        <button type="submit" class="primary" id="send-settings">Send to TV</button>
+        <label><input type="checkbox" id="show-values"> Show values</label>
+        <label class="muted">Load from substream.json or .txt <input type="file" id="settings-file" accept=".json,.txt,text/plain,application/json"></label>
+      </div>
+    </form>
+    <div id="handoff"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const TOKEN = "__HELPER_TOKEN__";
+const MESSAGES = {
+  "github-unavailable": "GitHub could not be reached. Check this computer's internet connection.",
+  "github-rate-limited": "GitHub is limiting requests from this network. Try again in a few minutes.",
+  "no-signed-release": "No signed release is published for this channel yet.",
+  "download-failed": "The download failed. Try again.",
+  "download-too-large": "The release is larger than a Substream package can be; it was not installed.",
+  "signature-bad-signature": "The release signature does not match. The download was refused.",
+  "signature-unknown-key": "The release was signed with a key this helper does not trust. The download was refused.",
+  "signature-tag-mismatch": "The release signature is for a different version. The download was refused.",
+  "signature-malformed-signature": "The release signature file is damaged. The download was refused.",
+  "signature-invalid-tag": "The release has an unexpected version tag. The download was refused.",
+  "sums-missing-entry": "The release checksum file does not list the package. The download was refused.",
+  "checksum-mismatch": "The downloaded package does not match its checksum. It was refused.",
+  "not-a-package": "The file is not a Tizen package.",
+  "author-missing": "The package has no author signature.",
+  "author-mismatch": "The package is signed by a different author than Substream releases, so the TV would refuse it as an update.",
+  "app-id-mismatch": "The package is not Substream.",
+  "version-mismatch": "The package version does not match the release.",
+  "sdb-missing": "Samsung's sdb tool was not found. Install Tizen Studio with CLI, or set SDB to its path, then restart the helper.",
+  "invalid-address": "That is not a valid IPv4 address.",
+  "connect-failed": "The TV refused the connection. Check that Developer Mode is on and its Host PC IP is this computer, then restart the TV.",
+  "push-failed": "The package could not be copied to the TV.",
+  "author-or-certificate": "The TV refused the package (error 118). A Substream signed by another author is probably installed. Use “Remove and reinstall”, which deletes Substream's saved data on the TV.",
+  "install-failed": "The TV's installer reported a failure.",
+  "no-samsung-tv": "No Samsung TV answered at that address.",
+  "unknown-tv": "Find or add the TV first.",
+  "install-running": "An installation is already running on this TV.",
+  "no-local-package": "No local package was given to the helper.",
+  "unexpected-error": "Something went wrong. Try again.",
+};
+Object.assign(MESSAGES, {
+  "invalid-settings": "Some values are not valid; check the fields named below.",
+  "no-settings": "Enter at least one setting to send.",
+  "unknown-offer": "That TV is no longer waiting. Start again on the TV.",
+  "not-waiting": "That TV is no longer waiting. Start again on the TV.",
+  "already-approved": "The settings have already been sent to another TV. Stop, then send again for this one.",
+  "empty": "The file is empty.",
+  "unreadable": "The file is not valid JSON.",
+  "nothing-recognised": "The file has no settings Substream recognises.",
+});
+const FIELD_NAMES = { playlistUrl: "playlist address", openSubtitlesApiKey: "OpenSubtitles API key", tmdbReadAccessToken: "TMDb Read Access Token", tmdbApiKey: "TMDb API key" };
+const fieldNames = (fields) => fields.map((field) => FIELD_NAMES[field] || field).join(", ");
+const STEPS = { download: "Downloading and verifying", connect: "Connecting", push: "Copying to the TV", uninstall: "Removing the old app", install: "Installing", launch: "Starting Substream" };
+
+let state = null;
+let pollTimer = null;
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attributes, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+}
+
+async function call(path, body) {
+  const response = await fetch(path, body === undefined
+    ? { headers: { "X-Helper-Token": TOKEN } }
+    : { method: "POST", headers: { "X-Helper-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || "unexpected-error");
+  return data;
+}
+const message = (code) => MESSAGES[code] || MESSAGES["unexpected-error"];
+
+function renderRelease() {
+  const box = $("release");
+  box.replaceChildren();
+  const choice = state.releases[$("channel").value];
+  if (!choice) {
+    box.append("Not checked yet.");
+  } else if (choice.status === "found") {
+    const r = choice.release;
+    box.append(el("div", {}, el("strong", {}, `Substream ${r.version}`), r.prerelease ? " (prerelease)" : "",
+      r.publishedAt ? ` · published ${new Date(r.publishedAt).toLocaleDateString()}` : "", " · ",
+      el("a", { href: r.pageUrl, target: "_blank", rel: "noopener noreferrer" }, "release notes")));
+    box.append(el("div", {}, "Signed by the Substream maintainer; checked again before installing."));
+  } else {
+    box.append(message("no-signed-release"));
+    if (choice.skippedUnsigned) box.append(` ${choice.skippedUnsigned} unsigned release(s) were ignored.`);
+  }
+  if (state.localPackage) box.append(el("div", { class: "notice" }, "A local development package was given to the helper. It has no release signature; only its author and app ID are checked."));
+}
+
+function developerModeSteps() {
+  const addresses = state.localAddresses.join(" or ") || "this computer's address";
+  return el("ol", {},
+    el("li", {}, "On the TV, open Apps and press 1 2 3 4 5 on the remote."),
+    el("li", {}, "Turn Developer mode On and enter ", el("code", {}, addresses), " as Host PC IP."),
+    el("li", {}, "Restart the TV fully: hold the remote's power button until it turns off and on again."),
+    el("li", {}, "Then press “Check again”."));
+}
+
+let drawnTvs = "";
+function renderTvs() {
+  const key = JSON.stringify([state.sdb, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value]);
+  if (key === drawnTvs) return;
+  drawnTvs = key;
+  const sdb = $("sdb");
+  sdb.replaceChildren();
+  if (!state.sdb) sdb.append(el("div", { class: "notice error", style: "margin:0 0 12px" }, message("sdb-missing")));
+  const list = $("tvs");
+  list.replaceChildren();
+  if (!state.tvs.length) list.append(el("div", { class: "muted" }, "No TVs yet. Find TVs, or add one by its address (TV: Settings → General → Network → Network Status → IP Settings)."));
+  for (const tv of state.tvs) {
+    const job = state.jobs.filter((item) => item.ip === tv.ip).pop();
+    const running = job && job.status === "running";
+    const reinstall = el("input", { type: "checkbox" });
+    const card = el("div", { class: "tv" },
+      el("div", { class: "tv-name" }, tv.name),
+      el("div", { class: "muted" }, [tv.model, tv.os, tv.ip].filter(Boolean).join(" · ")));
+    const readiness = tv.readiness;
+    if (!readiness.ready) {
+      const text = readiness.reason === "developer-mode-off" ? "Developer Mode is off."
+        : readiness.reason === "developer-mode-other-computer" ? `Developer Mode trusts another computer (${tv.developerIp}).`
+          : "The TV does not accept installs from this computer yet.";
+      card.append(el("div", { class: "notice" }, text, developerModeSteps()));
+    }
+    const actions = el("div", { class: "row", style: "margin-top:8px" },
+      el("button", { class: "primary", disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release") }, "Install latest release"),
+      state.localPackage ? el("button", { disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local") }, "Install local package") : null,
+      el("button", { disabled: running, onclick: () => addTv(tv.ip) }, "Check again"),
+      el("label", { class: "muted" }, reinstall, " Remove and reinstall (deletes Substream's saved data on this TV)"));
+    card.append(actions);
+    if (job) {
+      const cls = job.status === "failed" ? "notice error" : job.status === "done" ? "notice ok" : "notice";
+      const text = job.status === "running" ? `${STEPS[job.step] || "Working"}…`
+        : job.status === "done" ? `Installed Substream ${job.version}${job.source === "local" ? " (local package)" : ""}.${job.launched ? " It is starting on the TV." : " Open it from the TV's Apps screen."}`
+          : message(job.error) + (job.errorCode !== undefined && job.error !== "author-or-certificate" ? ` (code ${job.errorCode})` : "");
+      card.append(el("div", { class: cls }, text));
+    }
+    list.append(card);
+  }
+}
+
+function tvLabel(address) {
+  const tv = state.tvs.find((item) => item.ip === address);
+  return tv ? `${tv.name} (${address})` : address || "A device";
+}
+
+let drawnHandoff = "";
+let clearedFor = "";
+function renderHandoff() {
+  const box = $("handoff");
+  const handoff = state.handoff;
+  // Redraw only on change: polling replaces nothing the viewer is about to click.
+  const key = JSON.stringify([handoff, state.tvs.map((tv) => [tv.ip, tv.name]), state.localAddresses]);
+  if (key === drawnHandoff) return;
+  drawnHandoff = key;
+  box.replaceChildren();
+  $("send-settings").textContent = handoff.active ? "Send again with these values" : "Send to TV";
+  if (handoff.completed && !handoff.active) {
+    const done = handoff.completed;
+    // Sent: don't leave the values sitting in this page either (once, so later typing stays).
+    if (clearedFor !== JSON.stringify(done)) {
+      clearedFor = JSON.stringify(done);
+      for (const input of settingInputs) input.value = "";
+    }
+    box.append(el("div", { class: "notice ok" }, `Sent to ${tvLabel(done.address)}: ${fieldNames(done.saved) || "nothing saved"}.`,
+      done.invalid.length ? ` The TV refused: ${fieldNames(done.invalid)}.` : "", " The helper no longer holds these settings."));
+  }
+  if (!handoff.active) return;
+  if (handoff.listenError) {
+    box.append(el("div", { class: "notice error" }, handoff.listenError === "port-in-use"
+      ? "Port 8797 is in use by another program, so TVs cannot reach the helper. Close it and send again."
+      : "The helper could not open its network port. Allow incoming connections for Node.js if the system asks, then send again."));
+  }
+  const waiting = el("div", { class: "notice" },
+    el("strong", {}, "Waiting for the TV. "), `Holding: ${fieldNames(handoff.fields)}.`,
+    el("ol", {},
+      el("li", {}, "On the TV, open Substream's playlist setup screen (shown when no playlist is saved)."),
+      el("li", {}, "Choose “Receive settings from computer”. If the TV asks for the computer address, enter ", el("code", {}, state.localAddresses.join(" or ") || "this computer's address"), "."),
+      el("li", {}, "Compare the code on the TV with the one shown here, then choose Send.")),
+    el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: () => post("/api/handoff/stop") }, "Stop and forget the settings")));
+  box.append(waiting);
+  for (const offer of handoff.offers) {
+    const card = el("div", { class: "offer" },
+      el("div", {}, tvLabel(offer.address), " shows code"),
+      el("div", { class: "code" }, `${offer.code.slice(0, 3)} ${offer.code.slice(3)}`));
+    if (offer.status === "waiting") {
+      card.append(el("div", { class: "row" },
+        el("button", { class: "primary", onclick: () => post("/api/handoff/approve", { id: offer.id }) }, "Send — the TV shows this code"),
+        el("button", { onclick: () => post("/api/handoff/decline", { id: offer.id }) }, "Not this TV")));
+    } else {
+      card.append(el("div", { class: "muted" }, offer.status === "approved" ? "Sent. Waiting for the viewer to choose Save on the TV…"
+        : offer.status === "refused" ? "The TV did not save them. You can try again from the TV."
+          : offer.status === "declined" ? "Not sent." : "Saved on the TV."));
+    }
+    box.append(card);
+  }
+}
+
+async function post(path, body) {
+  try {
+    state = await call(path, body || {});
+    render();
+  } catch (error) {
+    $("scan-status").textContent = message(error.message);
+  }
+}
+
+function render() {
+  renderRelease();
+  renderTvs();
+  renderHandoff();
+  const anyRunning = state.jobs.some((job) => job.status === "running") || state.handoff.active;
+  if (anyRunning && !pollTimer) pollTimer = setInterval(refresh, 1000);
+  if (!anyRunning && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+async function refresh() {
+  state = await call("/api/state");
+  render();
+}
+
+async function withStatus(button, work) {
+  button.disabled = true;
+  $("scan-status").textContent = "";
+  try { await work(); } catch (error) { $("scan-status").textContent = message(error.message); }
+  finally { button.disabled = false; }
+}
+
+async function addTv(ip) {
+  state = await call("/api/tv", { ip });
+  render();
+}
+
+async function install(tv, reinstall, source) {
+  if (reinstall && !confirm(`Remove Substream from “${tv.name}” first? Its saved playlist, settings, favourites and resume points on the TV are deleted.`)) return;
+  try {
+    await call("/api/install", { ip: tv.ip, reinstall, source, channel: $("channel").value });
+    await refresh();
+  } catch (error) {
+    $("scan-status").textContent = message(error.message);
+  }
+}
+
+$("scan").addEventListener("click", (event) => withStatus(event.target, async () => {
+  $("scan-status").textContent = $("sweep").checked ? "Searching (up to half a minute)…" : "Searching…";
+  state = await call("/api/scan", { sweep: $("sweep").checked });
+  $("scan-status").textContent = state.tvs.length ? "" : "No Samsung TV answered. Try “Also try every address”, or add the TV by its address.";
+  render();
+}));
+$("add-ip").addEventListener("click", (event) => withStatus(event.target, () => addTv($("manual-ip").value.trim())));
+$("check-release").addEventListener("click", (event) => withStatus(event.target, async () => {
+  state = await call("/api/release", { channel: $("channel").value });
+  render();
+}));
+$("channel").addEventListener("change", render);
+const settingInputs = ["playlistUrl", "openSubtitlesApiKey", "tmdbReadAccessToken", "tmdbApiKey"].map((id) => $(id));
+$("show-values").addEventListener("change", (event) => { for (const input of settingInputs) input.type = event.target.checked ? "text" : "password"; });
+$("settings-file").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const status = $("handoff");
+  drawnHandoff = "";
+  try {
+    if (file.size > 64 * 1024) throw new Error("too-large");
+    const result = await call("/api/settings/parse", { text: await file.text() });
+    if (result.error) throw new Error(result.error);
+    for (const input of settingInputs) if (result.values[input.id]) input.value = result.values[input.id];
+    status.replaceChildren(el("div", { class: "notice ok" }, `Loaded ${fieldNames(Object.keys(result.values))} from the file.`,
+      result.invalid.length ? ` Not valid: ${fieldNames(result.invalid)}.` : ""));
+  } catch (error) {
+    status.replaceChildren(el("div", { class: "notice error" }, error.message === "too-large" ? "That file is too large to be a settings file." : message(error.message)));
+  }
+});
+$("settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const settings = {};
+  for (const input of settingInputs) if (input.value.trim()) settings[input.id] = input.value.trim();
+  try {
+    const response = await fetch("/api/handoff/start", { method: "POST", headers: { "X-Helper-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      drawnHandoff = ""; $("handoff").replaceChildren(el("div", { class: "notice error" }, message(data.error), data.invalid && data.invalid.length ? ` ${fieldNames(data.invalid)}.` : ""));
+      return;
+    }
+    state = data;
+    render();
+  } catch {
+    drawnHandoff = ""; $("handoff").replaceChildren(el("div", { class: "notice error" }, message("unexpected-error")));
+  }
+});
+refresh().catch((error) => { $("scan-status").textContent = message(error.message); });
+</script>
+</body>
+</html>

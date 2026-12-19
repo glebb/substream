@@ -5,12 +5,14 @@ import { browseGridColumnCount } from "./remote-navigation.ts";
 describe("search remote navigation", () => {
   it("keeps a visible edit trigger between the collection tab and refresh action", () => {
     expect(searchFocusTarget("trigger", "ArrowUp", true)).toBe("tab");
-    expect(searchFocusTarget("trigger", "ArrowDown", true)).toBe("refresh");
+    expect(searchFocusTarget("trigger", "ArrowDown", true)).toBe("results");
+    expect(searchFocusTarget("trigger", "ArrowDown", false)).toBe("refresh");
     expect(searchFocusTarget("refresh", "ArrowUp", true)).toBe("trigger");
   });
 
   it("routes the editor to refresh or results without stealing horizontal text editing", () => {
-    expect(searchFocusTarget("editor", "ArrowDown", true)).toBe("refresh");
+    expect(searchFocusTarget("editor", "ArrowDown", true)).toBe("results");
+    expect(searchFocusTarget("editor", "ArrowDown", false)).toBe("refresh");
     expect(searchFocusTarget("editor", "ArrowLeft", true)).toBe("native");
     expect(searchFocusTarget("refresh", "ArrowDown", true)).toBe("results");
     expect(searchFocusTarget("refresh", "ArrowDown", false)).toBeNull();
@@ -26,7 +28,7 @@ describe("search remote navigation", () => {
 
   it("returns every first-row result to Refresh and preserves row boundaries", () => {
     for (let index = 0; index < 4; index++) {
-      expect(searchResultFocusTarget("ArrowUp", index, 7, 4)).toBe("refresh");
+      expect(searchResultFocusTarget("ArrowUp", index, 7, 4)).toBe("trigger");
     }
     expect(searchResultFocusTarget("ArrowDown", 2, 7, 4)).toBe(6);
     expect(searchResultFocusTarget("ArrowUp", 6, 7, 4)).toBe(2);

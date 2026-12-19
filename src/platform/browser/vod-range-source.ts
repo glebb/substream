@@ -1,5 +1,8 @@
 const MAX_CACHED_BYTES = 2 * 1024 * 1024;
 const MAX_REQUEST_BYTES_LIMIT = 16 * 1024 * 1024;
+/** Responses at least this large measure bandwidth; smaller ones mostly measure latency. */
+const MIN_RATE_SAMPLE_BYTES = 1024 * 1024;
+const ADAPTIVE_STEP_BYTES = 256 * 1024;
 /** Backoff for a dropped request once the provider has already served this file. */
 const TRANSIENT_RETRY_DELAYS_MS = [500, 1_500, 3_000];
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -50,6 +53,10 @@ export class VodRangeSource {
   private readQueue: Promise<void> = Promise.resolve();
   private readonly maxRequestBytes: number;
   private readonly minRequestBytes: number;
+  private readonly adaptiveMaxRequestBytes: number;
+  /** Current read-ahead size; grows with measured speed when adaptive sizing is on. */
+  private requestBytes: number;
+  private rateBytesPerSecond: number | undefined;
   /** Response bytes received so far; used for a download-speed diagnostic. */
   downloadedBytes = 0;
 
@@ -66,12 +73,26 @@ export class VodRangeSource {
        * already served this file, instead of failing the whole stream.
        */
       retryTransientFailures?: boolean;
+      /**
+       * Grow read-ahead with measured speed, up to this size, so each request
+       * spends most of its time transferring rather than waiting for the
+       * provider's redirect and first byte. Providers that allow only one
+       * connection cannot be sped up with parallel requests instead.
+       */
+      adaptiveMaxRequestBytes?: number;
+      /** Transfer time each adaptive request aims for (default 3.5 seconds). */
+      adaptiveTargetSeconds?: number;
+      /** Clock for tests. */
+      now?: () => number;
     } = {},
   ) {
     const bytes = (value: number | undefined, fallback: number) =>
       value !== undefined && Number.isSafeInteger(value) && value > 0 ? Math.min(MAX_REQUEST_BYTES_LIMIT, value) : fallback;
-    this.maxRequestBytes = bytes(options.maxRequestBytes, MAX_CACHED_BYTES);
+    const adaptiveMax = bytes(options.adaptiveMaxRequestBytes, 0);
+    this.maxRequestBytes = Math.max(bytes(options.maxRequestBytes, MAX_CACHED_BYTES), adaptiveMax);
     this.minRequestBytes = Math.min(this.maxRequestBytes, bytes(options.minRequestBytes, 0));
+    this.adaptiveMaxRequestBytes = Math.max(this.minRequestBytes, adaptiveMax);
+    this.requestBytes = this.minRequestBytes;
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
@@ -109,12 +130,14 @@ export class VodRangeSource {
       const fetchStart = head ? cached!.end : start;
       // Fewer, larger requests: the provider's per-request latency, not its
       // bandwidth, often limits sequential range reads.
-      let requestEnd = Math.max(end, fetchStart + this.minRequestBytes);
+      let requestEnd = Math.max(end, fetchStart + this.requestBytes);
       if (this.size !== undefined) requestEnd = Math.min(requestEnd, this.size);
       let result: Awaited<ReturnType<VodRangeSource["fetchRange"]>>;
       for (let attempt = 0; ; attempt++) {
         try {
+          const started = this.clock();
           result = await this.fetchRange(fetchStart, requestEnd, end);
+          this.learnRate(result.bytes.byteLength, this.clock() - started);
           break;
         } catch (error) {
           const delay = TRANSIENT_RETRY_DELAYS_MS[attempt];
@@ -150,6 +173,23 @@ export class VodRangeSource {
     if (this.size === undefined) throw new VodRangeSourceError("range");
     return this.size;
   }
+
+  private clock(): number {
+    return this.options.now?.() ?? (typeof performance !== "undefined" ? performance.now() : Date.now());
+  }
+
+  /** Smoothed whole-request speed (latency included) sets the next read-ahead size. */
+  private learnRate(bytes: number, milliseconds: number): void {
+    if (this.adaptiveMaxRequestBytes <= this.minRequestBytes || bytes < MIN_RATE_SAMPLE_BYTES || milliseconds <= 0) return;
+    const sample = bytes / (milliseconds / 1000);
+    this.rateBytesPerSecond = this.rateBytesPerSecond === undefined ? sample : (this.rateBytesPerSecond + sample) / 2;
+    const target = this.rateBytesPerSecond * (this.options.adaptiveTargetSeconds ?? 3.5);
+    const stepped = Math.round(target / ADAPTIVE_STEP_BYTES) * ADAPTIVE_STEP_BYTES;
+    this.requestBytes = Math.min(this.adaptiveMaxRequestBytes, Math.max(this.minRequestBytes, stepped));
+  }
+
+  /** Current read-ahead request size, for diagnostics. */
+  get currentRequestBytes(): number { return this.requestBytes; }
 
   private remember(entry: CacheEntry): void {
     this.caches = [entry, ...this.caches.filter((other) => other !== entry)].slice(0, 2);

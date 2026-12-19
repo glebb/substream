@@ -19,6 +19,79 @@ function player(relay = false) {
 }
 
 describe("LivePlaybackController", () => {
+  it("starts the preferred player and leaves direct playback unopened while it plays", async () => {
+    const preferred = player(), direct = player();
+    const states: string[] = [];
+    const controller = new LivePlaybackController({ directStreamUrl: "fixture://live", createDirect: () => direct, onPlayer: () => {},
+      preferredStreamUrl: "fixture://live.m3u8", createPreferred: () => preferred, onPreferredState: (state) => states.push(state) });
+    await controller.start();
+    preferred.emit("playing");
+    expect(preferred.load).toHaveBeenCalledWith("fixture://live.m3u8");
+    expect(controller.currentPlayer).toBe(preferred);
+    expect(direct.load).not.toHaveBeenCalled();
+    expect(states).toEqual(["active"]);
+    await controller.close();
+    expect(preferred.destroy).toHaveBeenCalled();
+  });
+
+  it("releases a preferred player that fails before playing, then opens direct playback", async () => {
+    const preferred = player(), direct = player();
+    const states: string[] = [], reported: string[] = [];
+    const order: string[] = [];
+    (preferred.destroy as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push("preferred released"); });
+    direct.load.mockImplementation(() => { order.push("direct opened"); });
+    const controller = new LivePlaybackController({ directStreamUrl: "fixture://live", createDirect: () => direct, onPlayer: () => {},
+      onState: (state) => reported.push(state),
+      preferredStreamUrl: "fixture://live.m3u8", createPreferred: () => preferred, onPreferredState: (state) => states.push(state) });
+    await controller.start();
+    preferred.emit("error");
+    preferred.emit("error");
+    await vi.waitFor(() => expect(direct.load).toHaveBeenCalledWith("fixture://live"));
+    // One provider connection: the first player is gone before the next opens.
+    expect(order).toEqual(["preferred released", "direct opened"]);
+    expect(states).toEqual(["active", "failed"]);
+    expect(reported).not.toContain("error");
+    expect(controller.currentPlayer).toBe(direct);
+    await controller.close();
+  });
+
+  it("hands no stream address to the relay when the preferred player fails", async () => {
+    const preferred = player(), relay = player(true), direct = player();
+    const controller = new LivePlaybackController({ directStreamUrl: "fixture://live", createDirect: () => direct, createRelay: () => relay as unknown as RelayMediaPlayer, onPlayer: () => {},
+      preferredStreamUrl: "fixture://live.m3u8", createPreferred: () => preferred });
+    await controller.start();
+    preferred.emit("error");
+    await vi.waitFor(() => expect(relay.start).toHaveBeenCalledOnce());
+    expect(preferred.destroy).toHaveBeenCalled();
+    // The relay is addressed by its own channel id; it never receives a provider URL.
+    expect(relay.start).toHaveBeenCalledWith();
+    expect(relay.load).not.toHaveBeenCalled();
+    expect(direct.load).not.toHaveBeenCalled();
+    await controller.close();
+  });
+
+  it("reports an error from a preferred player that had already played", async () => {
+    const preferred = player(), direct = player();
+    const reported: string[] = [];
+    const controller = new LivePlaybackController({ directStreamUrl: "fixture://live", createDirect: () => direct, onPlayer: () => {},
+      onState: (state) => reported.push(state), preferredStreamUrl: "fixture://live.m3u8", createPreferred: () => preferred });
+    await controller.start();
+    preferred.emit("playing");
+    preferred.emit("error");
+    expect(reported).toEqual(["playing", "error"]);
+    expect(direct.load).not.toHaveBeenCalled();
+    await controller.close();
+  });
+
+  it("goes straight to direct playback when no preferred player is available", async () => {
+    const direct = player();
+    const controller = new LivePlaybackController({ directStreamUrl: "fixture://live", createDirect: () => direct, onPlayer: () => {},
+      preferredStreamUrl: "fixture://live.m3u8", createPreferred: () => null });
+    await controller.start();
+    expect(direct.load).toHaveBeenCalledWith("fixture://live");
+    await controller.close();
+  });
+
   it("opens direct live channels on Chromium 47 without AbortController", async () => {
     vi.stubGlobal("AbortController", undefined);
     try {

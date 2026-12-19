@@ -100,6 +100,8 @@ export interface StreamInformation {
   appDownloadBitrate?: number | undefined;
   /** Whole-file size over duration, bits per second. */
   sourceAverageBitrate?: number | undefined;
+  /** Current app-buffer provider request size, bytes. */
+  appRequestBytes?: number | undefined;
   decodedFrames?: number | undefined;
   droppedFrames?: number | undefined;
 }
@@ -213,6 +215,12 @@ export interface DirectPlayerRequest {
   /** Platform-owned video container, such as a Tizen AVPlay object element. */
   container?: HTMLElement | null;
   streamUrl: string;
+  /**
+   * Live only: play through the page's own HLS player so DVB subtitles can be
+   * decoded from the same download as the video, where the platform's native
+   * player cannot show them. Factories that cannot do this return null.
+   */
+  inAppSubtitles?: boolean;
   transportStreamMetadataUrl?: string;
   onSubtitleCue?: (text: string) => void;
 }

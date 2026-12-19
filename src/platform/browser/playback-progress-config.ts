@@ -17,6 +17,8 @@ export interface PlaybackHistoryItem {
   providerId?: string;
   providerExtension?: string;
   providerSourceId?: string;
+  /** Xtream series the episode belongs to, so resuming can find the next episode. */
+  providerSeriesId?: string;
 }
 
 interface KeyValueStorage {
@@ -54,7 +56,8 @@ function isHistoryItem(value: unknown): value is PlaybackHistoryItem {
     && (item.providerKind === undefined || item.providerKind === "movie" || item.providerKind === "series")
     && (item.providerId === undefined || /^\d{1,20}$/.test(item.providerId))
     && (item.providerExtension === undefined || /^[a-z0-9]{1,10}$/i.test(item.providerExtension))
-    && (item.providerSourceId === undefined || /^vod_[a-z0-9]{1,16}$/.test(item.providerSourceId));
+    && (item.providerSourceId === undefined || /^vod_[a-z0-9]{1,16}$/.test(item.providerSourceId))
+    && (item.providerSeriesId === undefined || /^\d{1,20}$/.test(item.providerSeriesId));
 }
 
 function readItems(storage: KeyValueStorage | null): PlaybackHistoryItem[] {

@@ -136,6 +136,21 @@ export class OpenSubtitlesClient {
     });
   }
 
+  /**
+   * Asks OpenSubtitles whether it accepts this API key. Search answers even
+   * for an unknown key, so this uses a listing that requires a valid one and
+   * consumes no download quota. The key goes only to OpenSubtitles.
+   */
+  async checkApiKey(): Promise<boolean> {
+    const response = await this.request(this.baseUrl + "/discover/popular?languages=en&type=movie", {
+      headers: { Accept: "application/json", "Api-Key": this.apiKey },
+      method: "GET",
+    });
+    if (response.ok) return true;
+    if (response.status === 401 || response.status === 403) return false;
+    throw new OpenSubtitlesRequestError(response.status);
+  }
+
   async findSeriesFeature(query: string, year: number | null): Promise<SeriesFeature | null> {
     const parameters = new URLSearchParams({ query: query.toLowerCase() });
     if (year !== null) parameters.set("year", year.toString());

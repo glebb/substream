@@ -23,6 +23,8 @@ export type VodRemuxStartRequest = {
   splitTracks?: boolean;
   /** Bytes per provider range request, with read-ahead (256 KiB to 16 MiB; default 2 MiB without read-ahead). */
   rangeRequestBytes?: number;
+  /** Let read-ahead grow with measured speed up to this size (at most 16 MiB). */
+  maxRangeRequestBytes?: number;
 } & VodRemuxStartSource;
 
 export type VodRemuxWorkerRequest =
@@ -52,7 +54,7 @@ export type VodRemuxWorkerResponse =
   | { type: "metadata"; durationSeconds: number | null; sourceBytes?: number; mimeType: string; audioMimeType?: string; audioTracks: VodRemuxAudioTrack[]; selectedAudioTrackId: number; audioProcessing?: "copy" | "dolby-to-aac" }
   /** `track: "audio"` marks the audio-only stream in split-track mode; otherwise the chunk is video or muxed. */
   | { type: "chunk"; buffer: ArrayBuffer; track?: "audio" }
-  | { type: "progress"; phase: "downloading" | "remuxing" | "waiting"; downloadedBytes?: number }
+  | { type: "progress"; phase: "downloading" | "remuxing" | "waiting"; downloadedBytes?: number; requestBytes?: number }
   | { type: "end" }
   | { type: "error"; reason: VodRemuxFailureReason; audioCodec?: VodRemuxAudioLabel };
 

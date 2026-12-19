@@ -15,6 +15,14 @@ describe("application runtime composition", () => {
     expect(createAppRuntime({ interactionProfile: "tv" }).interactionProfile).toBe("tv");
   });
 
+  it("offers USB settings import only where the Tizen filesystem exists", async () => {
+    expect(createAppRuntime().settingsFile).toBeUndefined();
+    vi.stubGlobal("tizen", {});
+    expect(createAppRuntime().settingsFile).toBeUndefined();
+    vi.stubGlobal("tizen", { filesystem: { listStorages: (ok: (storages: unknown[]) => void) => ok([]), resolve: () => undefined } });
+    expect(await createAppRuntime().settingsFile?.read()).toEqual({ status: "no-drive" });
+  });
+
   it("retains desktop interaction for a mouse or unavailable pointer detection", () => {
     expect(createAppRuntime().interactionProfile).toBe("desktop");
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
@@ -35,6 +43,7 @@ describe("application runtime composition", () => {
       directGuideRequests: true,
       supportsCompanion: true,
       supportsLiveRelay: false,
+      supportsInAppLiveSubtitles: false,
       supportsBufferedVodStreaming: true,
       companionLocalMediaTransport: "hls",
     });

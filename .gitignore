@@ -4,11 +4,16 @@
 !.env.live-relay.example
 .live-subtitle-relay/
 .companion-certs/
-.tizen-cli.local
 .tizen-devices.local
+# Former Samsung CLI path file; no longer read, still private
+.tizen-cli.local
 node_modules/
 dist/
 tizen/dist/
+# Signed packages: clean release output and private personal builds
+/tizen/packages/
+/tizen/personal-packages/
+# Former VS Code extension output
 tizen/Debug/
 tizen/.package-variant
 tizen/.tizen-rds/

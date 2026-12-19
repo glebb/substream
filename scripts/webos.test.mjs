@@ -106,7 +106,7 @@ describe("LG webOS package boundary", () => {
     const env = createWebosBuildEnvironment({
       PERSONAL_BUILD: "1",
       CHROMIUM47_PREVIEW: "1",
-      TIZEN_COMPAT_TARGET: "tizen6",
+      TIZEN_BUILD: "1",
       PUBLIC_BUILD: "0",
       TMDB_API_KEY: "synthetic-tmdb-key",
       VITE_COMPANION_SERVER_URL: "http://127.0.0.1:8787",
@@ -115,11 +115,11 @@ describe("LG webOS package boundary", () => {
     expect(env).toMatchObject({ PUBLIC_BUILD: "1", WEBOS_BUILD: "1", PATH: "/synthetic/path" });
     expect(env).not.toHaveProperty("PERSONAL_BUILD");
     expect(env).not.toHaveProperty("CHROMIUM47_PREVIEW");
-    expect(env).not.toHaveProperty("TIZEN_COMPAT_TARGET");
+    expect(env).not.toHaveProperty("TIZEN_BUILD");
     expect(env).not.toHaveProperty("VITE_COMPANION_SERVER_URL");
     expect(webosModeConflict({ PERSONAL_BUILD: "1" }, false)).toMatch(/explicit personal webOS command/);
     expect(webosModeConflict({ CHROMIUM47_PREVIEW: "1" }, false)).toMatch(/preview proxy mode/);
-    expect(webosModeConflict({ TIZEN_COMPAT_TARGET: "tizen6" }, false)).toMatch(/Tizen compatibility mode/);
+    expect(webosModeConflict({ TIZEN_BUILD: "1" }, false)).toMatch(/Tizen build mode/);
     expect(webosModeConflict({}, false)).toBe("");
     // The build process inherits other environment values only in its process
     // environment; Vite's webOS mode never loads .env or embeds these values.

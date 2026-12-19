@@ -18,7 +18,7 @@ export function createAndroidBuildEnvironment(environment = process.env, persona
   }
   delete clean.WEBOS_BUILD;
   delete clean.CHROMIUM47_PREVIEW;
-  delete clean.TIZEN_COMPAT_TARGET;
+  delete clean.TIZEN_BUILD;
   if (personal) {
     delete clean.PUBLIC_BUILD;
     clean.PERSONAL_BUILD = "1";

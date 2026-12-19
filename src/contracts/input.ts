@@ -11,11 +11,15 @@ export function normalizedRemoteKey(event: Pick<KeyboardEvent, "key" | "code" | 
     13: "Enter", 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown",
     457: "Info", 19: "MediaPause", 412: "MediaRewind", 415: "MediaPlay", 417: "MediaFastForward",
     10252: "MediaPlayPause", 403: "Red",
+    // Samsung 427/428 and 10232/10233; LG sends 33/34 for the channel rocker.
+    427: "ChannelUp", 428: "ChannelDown", 10233: "MediaTrackNext", 10232: "MediaTrackPrevious",
   };
   const namedKeys: Record<string, string> = {
     Left: "ArrowLeft", Right: "ArrowRight", Up: "ArrowUp", Down: "ArrowDown", Return: "Enter",
     XF86AudioPlay: "MediaPlayPause", XF86AudioPause: "MediaPause", Info: "Info",
     Red: "Red", ColorF0Red: "Red", ColorRed: "Red",
+    PageUp: "ChannelUp", PageDown: "ChannelDown", XF86RaiseChannel: "ChannelUp", XF86LowerChannel: "ChannelDown",
+    XF86AudioNext: "MediaTrackNext", XF86AudioPrev: "MediaTrackPrevious",
   };
   const legacyKeyCode = event.keyCode || event.which;
   return namedKeys[key] ?? namedKeys[code]

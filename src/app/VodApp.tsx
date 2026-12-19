@@ -33,11 +33,14 @@ import { embeddedSubtitleLabel } from "./subtitle-labels.ts";
 import { TitleMetadataExtras } from "./TitleMetadataExtras.tsx";
 import { formatRuntime, titleDetailsFor } from "./title-details.ts";
 
-import { TmdbClient, type TmdbMetadata } from "../platform/tmdb/client.ts";
+import { TmdbClient, TmdbRequestError, type TmdbMetadata } from "../platform/tmdb/client.ts";
 import { TmdbArtworkCache, TmdbImageCache, TmdbMetadataCache } from "../platform/browser/tmdb-cache.ts";
-import { actionRowNavigationTarget, browseCollectionFocusIndex, browseCollectionFocusTarget, browseGridColumnCount, detailsControlNavigationTarget, enabledPlayerControlTarget, gridNavigationTarget, homeBrowseFocusTarget, isPlayerPlaybackShortcut, nestedScreenSettingsTarget, playerTextEntryNavigationKey, recentNavigationTarget, remoteEditableKeyAction, resolveAppBackAction, screenNavigationTarget, settingsControlOrder, shouldHandleHeldTitleKeyRepeat, subtitleFocusLayout, type HeldTitleKeyState, type SettingsControlKey } from "./remote-navigation.ts";
+import { actionRowNavigationTarget, browseCollectionFocusIndex, browseCollectionFocusTarget, browseGridColumnCount, detailsControlNavigationTarget, enabledPlayerControlTarget, gridNavigationTarget, homeBrowseFocusTarget, isPlayerPlaybackShortcut, nestedScreenSettingsTarget, playerTextEntryNavigationKey, recentNavigationTarget, remoteEditableKeyAction, resolveAppBackAction, screenNavigationTarget, settingsControlOrder, SETTINGS_FIRST_CONTROL, titleGridPageTurn, playerSeekStepSeconds, shouldHandleHeldTitleKeyRepeat, subtitleFocusLayout, type HeldTitleKeyState, type SettingsControlKey } from "./remote-navigation.ts";
 import { focusPageItem, focusTitleListItem } from "./title-list-focus.ts";
 import { RemoteEditable } from "./remote-editable.tsx";
+import { SubtitleQuickPanel } from "./SubtitleQuickPanel.tsx";
+import { adjacentEpisode, nextEpisodePromptDue } from "./episode-sequence.ts";
+import { SUBTITLE_QUICK_IDLE_CLOSE_MS, subtitleQuickInitialRow, subtitleQuickKeyAction, subtitleQuickResolvedRow, type SubtitleQuickContext, type SubtitleQuickRow } from "./subtitle-quick-panel.ts";
 import "./app.css";
 import { CompanionPanel } from "./CompanionPanel.tsx";
 import { createBrowserSearchClient, searchSafeRecords, toVodCatalogItem, type SafeSearchRecord } from "../application/integrations/search-catalog.ts";
@@ -69,13 +72,13 @@ const PLAYBACK_CLEANUP_MESSAGE = "The previous stream could not be stopped. Wait
 const PLAYBACK_UNAVAILABLE_MESSAGE = "The provider or network did not return playable media for this title. Try another title or retry later.";
 const LOCAL_PLAYBACK_ERROR_MESSAGE = "This browser could not decode the local video. Try another file or Play on TV.";
 type BrowseMode = "local" | "provider" | "episodes" | "latest";
-type SettingsConfirmation = "clear-catalog" | "clear-subtitles" | "reset-all";
+type SettingsConfirmation = "clear-catalog" | "clear-subtitles" | "reset-all" | "clear-tmdb";
 type SettingsFocusKey = SettingsControlKey;
 type SubtitleSearchType = "movie" | "series";
 type BrowseControlFocus = "back" | "latest-refresh" | "previous-page" | "next-page" | null;
 type BrowseArtworkTarget = Pick<VodCatalogItem, "id" | "title" | "searchTitle" | "year" | "contentType">;
 
-function playbackHistoryItem(title: VodCatalogItem, progress: PlaybackProgress, providerSourceId?: string, updatedAt = Date.now()): PlaybackHistoryItem {
+function playbackHistoryItem(title: VodCatalogItem, progress: PlaybackProgress, providerSourceId?: string, providerSeriesId?: number, updatedAt = Date.now()): PlaybackHistoryItem {
   const provider = title.id.match(/^xtream:(movie|episode):(\d{1,20})$/);
   const extension = title.streamUrl.match(/\.([a-z0-9]{1,10})(?:[?#]|$)/i)?.[1]?.toLowerCase();
   return {
@@ -93,6 +96,7 @@ function playbackHistoryItem(title: VodCatalogItem, progress: PlaybackProgress, 
       providerKind: provider[1] === "movie" ? "movie" as const : "series" as const,
       providerId: provider[2],
       ...(providerSourceId ? { providerSourceId } : {}),
+      ...(provider[1] === "episode" && providerSeriesId ? { providerSeriesId: String(providerSeriesId) } : {}),
       ...(extension && /^[a-z0-9]{1,10}$/i.test(extension) ? { providerExtension: extension } : {}),
     } : {}),
   };
@@ -247,8 +251,22 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const [playerFocusIndex, setPlayerFocusIndex] = useState(0);
   const [resumeChoiceFocusIndex, setResumeChoiceFocusIndex] = useState(0);
   const [settingsFocusKey, setSettingsFocusKey] = useState<SettingsFocusKey>("back");
+  // Only the draft being typed can be revealed; a saved key is never shown.
+  const [showSettingsKeyCharacters, setShowSettingsKeyCharacters] = useState(false);
+  const [showTmdbCharacters, setShowTmdbCharacters] = useState(false);
+  const settingsKeyCheckRef = useRef(0);
   const [playerFullscreen, setPlayerFullscreen] = useState(false);
   const [showFullscreenControls, setShowFullscreenControls] = useState(false);
+  const [subtitleQuickOpen, setSubtitleQuickOpen] = useState(false);
+  const [subtitleQuickRow, setSubtitleQuickRow] = useState<SubtitleQuickRow>("timing");
+  const [subtitleQuickCandidate, setSubtitleQuickCandidate] = useState(0);
+  const subtitleQuickTimerRef = useRef<number | null>(null);
+  // The window key listener is created by an effect; these refs give it the
+  // current render's panel logic without widening that effect's dependencies.
+  const subtitleQuickKeyRef = useRef<(key: string) => boolean>(() => false);
+  const nextEpisodePromptKeyRef = useRef<() => boolean>(() => false);
+  const subtitleQuickOpenRef = useRef<() => void>(() => undefined);
+  const subtitleQuickCloseRef = useRef<() => boolean>(() => false);
   const [videoDisplayMode, setVideoDisplayMode] = useState<VideoDisplayMode>("auto");
   const [playbackStatus, setPlaybackStatus] = useState("Loading…");
   const [playbackDiagnostics, setPlaybackDiagnostics] = useState("");
@@ -261,6 +279,13 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const [selectedTitle, setSelectedTitle] = useState<VodCatalogItem | null>(null);
   const [selectedTitleSource, setSelectedTitleSource] = useState<"catalogue" | "local">("catalogue");
   const [nextEpisode, setNextEpisode] = useState<VodCatalogItem | null>(null);
+  // Episode list of the series being played. Kept apart from the details
+  // screen's list so next/previous keep working after details are closed.
+  const [playbackEpisodes, setPlaybackEpisodes] = useState<VodCatalogItem[]>([]);
+  const playbackSeriesIdRef = useRef<number | null>(null);
+  const playbackEpisodeRequestRef = useRef(0);
+  // The player effect must not restart when the next episode becomes known.
+  const playAdjacentEpisodeRef = useRef<(direction: 1 | -1) => boolean>(() => false);
   const [detailsTitle, setDetailsTitle] = useState<VodCatalogItem | null>(null);
   const [localDetailsSearchTitle, setLocalDetailsSearchTitle] = useState("");
   const [detailsMetadata, setDetailsMetadata] = useState<TmdbMetadata | null>(null);
@@ -348,6 +373,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const searchControlRef = useRef<HTMLElement | null>(null);
   const searchRefreshButtonRef = useRef<HTMLButtonElement | null>(null);
   const retryPlaylistRef = useRef<HTMLButtonElement | null>(null);
+  const changePlaylistRecoveryRef = useRef<HTMLButtonElement | null>(null);
   const mainMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousButtonRef = useRef<HTMLButtonElement | null>(null);
   const browseEmptyRecoveryRef = useRef<HTMLButtonElement | null>(null);
@@ -364,6 +390,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const detailsRequestRef = useRef(0);
   const sortSelectRef = useRef<HTMLSelectElement | null>(null);
   const sortControlRef = useRef<HTMLElement | null>(null);
+  const groupFavouriteRef = useRef<HTMLButtonElement | null>(null);
   const sortReloadFocusGuardRef = useRef(false);
   const backToGroupsRef = useRef<HTMLButtonElement | null>(null);
   const latestRefreshRef = useRef<HTMLButtonElement | null>(null);
@@ -845,10 +872,12 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     setResumeChoice(null);
     setShowVideoInfo(false);
     setShowPlayerTools(false);
+    setSubtitleQuickOpen(false);
     setEditingSubtitleSource(false);
     setAudioTracks([]);
     setPlayerFocusIndex(0);
     setNextEpisode(followingEpisode);
+    playbackEpisodeRequestRef.current += 1;
     setShowFullscreenControls(false);
     // Keep the viewport player available even when native fullscreen is unsupported.
     setPlayerFullscreen(true);
@@ -1457,12 +1486,8 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     return () => { cancelled = true; };
   }, [browseCollection, playlistUrl, searchProviderFingerprint, state]);
 
-  const followingEpisodeFor = (title: VodCatalogItem): VodCatalogItem | null => {
-    if (title.season === undefined) return null;
-    const episodesInSeason = detailsEpisodes.filter((episode) => episode.season === title.season);
-    const index = episodesInSeason.findIndex((episode) => episode.id === title.id);
-    return index >= 0 ? episodesInSeason[index + 1] ?? null : null;
-  };
+  const episodeListFor = (title: VodCatalogItem) => playbackEpisodes.some((episode) => episode.id === title.id) ? playbackEpisodes : detailsEpisodes;
+  const followingEpisodeFor = (title: VodCatalogItem): VodCatalogItem | null => adjacentEpisode(episodeListFor(title), title.id, 1);
 
   const playFromDetails = (title: VodCatalogItem) => {
     if (detailsOrigin?.kind === "local" && localComputerStartPendingRef.current) return;
@@ -1482,6 +1507,13 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         localComputerStartPendingRef.current = false;
       });
       return;
+    }
+    if (detailsEpisodes.some((episode) => episode.id === title.id)) {
+      setPlaybackEpisodes(detailsEpisodes);
+      playbackSeriesIdRef.current = detailsTitle?.providerSeriesId ?? null;
+    } else {
+      setPlaybackEpisodes([]);
+      playbackSeriesIdRef.current = null;
     }
     setDetailsTitle(null);
     const saved = loadPlaybackHistory().find((item) => item.id === title.id);
@@ -1564,7 +1596,25 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         return;
       }
       setCatalogStatus("");
-      await openTitle(item);
+      // The tile says Resume, so resume: no details screen and no second
+      // confirmation. Details stay reachable from the browse lists.
+      const seriesId = history.providerKind === "series" && history.providerSeriesId ? Number(history.providerSeriesId) : null;
+      setDetailsTitle(null);
+      setPlaybackEpisodes([]);
+      playbackSeriesIdRef.current = seriesId;
+      startPlayback(item, history.currentTimeSeconds, null);
+      if (seriesId === null) return;
+      const client = makeXtreamClient(playlistUrl);
+      if (!client || (history.providerSourceId && client.sourceFingerprint() !== history.providerSourceId)) return;
+      const request = playbackEpisodeRequestRef.current;
+      const resumed = item;
+      // Next and previous episode appear once the provider answers; playback
+      // does not wait for it.
+      void client.episodes(seriesId, history.group).then((episodes) => {
+        if (playbackEpisodeRequestRef.current !== request) return;
+        setPlaybackEpisodes(episodes);
+        setNextEpisode(adjacentEpisode(episodes, resumed.id, 1));
+      }).catch(() => undefined);
     } catch {
       setCatalogStatus("Playback history could not be opened from local storage.");
     }
@@ -1668,8 +1718,11 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
       if (!itemCount) return;
       const columns = 4;
       const targetIndex = gridNavigationTarget(key, focusIndex, itemCount, columns);
+      const pageTurn = allowEndpointExit ? titleGridPageTurn(key, focusIndex, itemCount, columns, page, browsePageCount(browseCount, PAGE_SIZE)) : null;
       if (targetIndex !== null) {
         focusBrowseIndex(targetIndex);
+      } else if (pageTurn) {
+        changeBrowsePage(pageTurn === "next" ? page + 1 : page - 1, sort, pageTurn === "previous");
       } else if (allowEndpointExit && key === "ArrowUp" && focusIndex < columns) {
         if (browseMode === "latest") latestRefreshRef.current?.focus();
         else sortControlRef.current?.focus();
@@ -1771,6 +1824,10 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           });
           return;
         }
+        if (selectedTitle && subtitleQuickCloseRef.current()) {
+          event.preventDefault();
+          return;
+        }
         if (selectedTitle && showPlayerTools) {
           event.preventDefault();
           setShowPlayerTools(false);
@@ -1802,6 +1859,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           selectedTitle: Boolean(selectedTitle),
           playerFullscreen,
           playerFullscreenControlsVisible: showFullscreenControls,
+          tvProfile: isTvProfile,
           activeGroup: Boolean(activeGroup),
           browseLoading: state === "ready" && catalogStatus.startsWith("Loading "),
         });
@@ -1830,6 +1888,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             setPlayerFocusIndex(videoAreaFocusIndex);
             break;
           case "close-player":
+            if (playerFullscreen) exitPlayerFullscreen();
             setSelectedTitle(null);
             break;
           case "close-group":
@@ -1852,13 +1911,14 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             // At the VOD root, Back returns to the app's actual main menu.
             // The shell button used to sit outside this remote focus handler,
             // leaving Tizen users with no reachable exit from VOD.
-            if (state === "ready") onMainMenu();
+            // A failed import must not trap the viewer either.
+            if (state === "ready" || state === "error") onMainMenu();
             break;
         }
         return;
       }
       if (state !== "ready") {
-        const controls = [mainMenuButtonRef.current, retryPlaylistRef.current].filter((control): control is HTMLButtonElement => control !== null);
+        const controls = [mainMenuButtonRef.current, retryPlaylistRef.current, changePlaylistRecoveryRef.current].filter((control): control is HTMLButtonElement => control !== null);
         if (controls.length === 0) return;
         const currentIndex = Math.max(0, controls.indexOf(document.activeElement as HTMLButtonElement));
         if (key === "ArrowDown" || key === "ArrowRight") {
@@ -1890,7 +1950,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         }
         if (key === "ArrowDown") {
           event.preventDefault();
-          if (showSettings) settingsControlsRef.current["companion-url"]?.focus();
+          if (showSettings) settingsControlsRef.current[SETTINGS_FIRST_CONTROL]?.focus();
           else if (episodePickerOpen) episodePickerOptionRefs.current[episodePickerFocusIndex]?.focus();
           else if (detailsTitle) detailsControlsRef.current[2]?.focus();
           else if (selectedTitle) (playerFullscreen ? playerTogglePlaybackButtonRef : playerStageRef).current?.focus();
@@ -1928,14 +1988,18 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           const activeIndex = options.indexOf(document.activeElement as HTMLButtonElement);
           const currentIndex = activeIndex >= 0 ? activeIndex : episodePickerFocusIndex;
           if (key === "ArrowDown" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowLeft") {
-            if (key === "ArrowUp" && currentIndex === 0 && previousButtonRef.current) {
+            // The options wrap into columns; count them from the rendered
+            // layout so arrows follow what is on screen at any width.
+            const firstTop = options[0]!.offsetTop;
+            const columns = Math.max(1, options.filter((option) => option.offsetTop === firstTop).length);
+            if (key === "ArrowUp" && currentIndex < columns && previousButtonRef.current) {
               event.preventDefault();
               previousButtonRef.current.focus();
               return;
             }
             event.preventDefault();
-            const delta = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1;
-            const nextIndex = Math.max(0, Math.min(options.length - 1, currentIndex + delta));
+            const gridTarget = gridNavigationTarget(key, currentIndex, options.length, columns);
+            const nextIndex = gridTarget ?? (key === "ArrowDown" && currentIndex + columns >= options.length && Math.floor(currentIndex / columns) < Math.floor((options.length - 1) / columns) ? options.length - 1 : currentIndex);
             setEpisodePickerFocusIndex(nextIndex);
             options[nextIndex]?.focus();
             return;
@@ -1951,11 +2015,14 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
                 window.requestAnimationFrame(() => episodePickerOptionRefs.current[0]?.focus());
               }
             } else {
+              // Choosing an episode plays it; a second Play press on the
+              // details screen added nothing.
               const episode = pickerEpisodes[currentIndex];
               if (episode) setDetailsEpisodeId(episode.id);
               setEpisodePickerOpen(false);
               setDetailsFocusIndex(2);
-              window.requestAnimationFrame(() => detailsControlsRef.current[2]?.focus());
+              if (episode) playFromDetails(episode);
+              else window.requestAnimationFrame(() => detailsControlsRef.current[2]?.focus());
             }
           }
           return;
@@ -2024,7 +2091,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         if (editingTmdbToken && event.target === tmdbTokenControlRef.current && (key === "ArrowUp" || key === "ArrowDown")) setEditingTmdbToken(false);
         if (editingTmdbApiKey && event.target === tmdbApiKeyControlRef.current && (key === "ArrowUp" || key === "ArrowDown")) setEditingTmdbApiKey(false);
         if (settingsTextEntry && !["ArrowUp", "ArrowDown"].includes(key)) return;
-        if (!settingsConfirmation && key === "ArrowUp" && (document.activeElement === settingsControlsRef.current["companion-url"] || settingsFocusKey === "companion-url")) {
+        if (!settingsConfirmation && key === "ArrowUp" && (document.activeElement === settingsControlsRef.current[SETTINGS_FIRST_CONTROL] || settingsFocusKey === SETTINGS_FIRST_CONTROL)) {
           event.preventDefault();
           (previousButtonRef.current ?? mainMenuButtonRef.current)?.focus();
           return;
@@ -2086,6 +2153,16 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         } else if (editableAction === "ignore" && editingRemoteField && key === "Enter") {
           return;
         }
+        // The subtitle quick panel owns arrows and Enter while it is open.
+        if (!isEditableTarget && subtitleQuickKeyRef.current(key)) {
+          event.preventDefault();
+          return;
+        }
+        // While the end-of-episode prompt is shown, OK starts the next episode.
+        if (key === "Enter" && !isEditableTarget && nextEpisodePromptKeyRef.current()) {
+          event.preventDefault();
+          return;
+        }
         if (isPlayerPlaybackShortcut(key, {
           videoActive: controls[currentIndex] === playerStageRef.current,
           fullscreen: playerFullscreen,
@@ -2118,6 +2195,11 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           pauseVideo();
           return;
         }
+        if ((key === "ChannelUp" || key === "MediaTrackNext" || key === "ChannelDown" || key === "MediaTrackPrevious") && !isTextEntry) {
+          event.preventDefault();
+          playAdjacentEpisodeRef.current(key === "ChannelUp" || key === "MediaTrackNext" ? 1 : -1);
+          return;
+        }
         if (key === "MediaRewind") {
           event.preventDefault();
           skipVideo(-60);
@@ -2137,7 +2219,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
               controls[targetIndex]?.focus();
             }
           } else if (playerFullscreen || controls[currentIndex] === playerStageRef.current) {
-            skipVideo(key === "ArrowLeft" ? -60 : 60);
+            skipVideo((key === "ArrowLeft" ? -1 : 1) * playerSeekStepSeconds(event.repeat));
           } else {
             const targetIndex = enabledPlayerControlTarget(key, currentIndex, controls as HTMLButtonElement[]);
             if (targetIndex !== null) setPlayerFocusIndex(targetIndex);
@@ -2159,6 +2241,12 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             return;
           }
           if (playerFullscreen) {
+            // Up is the one-press route to subtitle timing and choice; Down
+            // reveals the playback controls.
+            if (key === "ArrowUp") {
+              subtitleQuickOpenRef.current();
+              return;
+            }
             setShowFullscreenControls(true);
             setPlayerFocusIndex(playbackToggleFocusIndex);
             window.requestAnimationFrame(() => playerTogglePlaybackButtonRef.current?.focus());
@@ -2187,6 +2275,10 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           event.preventDefault();
           setEditingSearchQuery(false);
           window.requestAnimationFrame(() => searchRefreshButtonRef.current?.focus());
+        } else if (destination === "results") {
+          event.preventDefault();
+          setEditingSearchQuery(false);
+          window.requestAnimationFrame(() => focusBrowseIndex(0));
         } else if (destination === "tab") {
           event.preventDefault();
           setEditingSearchQuery(false);
@@ -2223,7 +2315,19 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         return;
       }
       const targetButton = event.target instanceof HTMLButtonElement ? event.target : null;
+      if (targetButton && targetButton === groupFavouriteRef.current) {
+        if (key === "ArrowDown") { event.preventDefault(); focusBrowseIndex(focusIndex); }
+        else if (key === "ArrowLeft") { event.preventDefault(); (sortControlRef.current ?? previousButtonRef.current ?? mainMenuButtonRef.current)?.focus(); }
+        else if (key === "ArrowUp" || key === "ArrowRight") { event.preventDefault(); (key === "ArrowUp" ? previousButtonRef.current ?? mainMenuButtonRef.current : mainMenuButtonRef.current)?.focus(); }
+        else if (key === "Enter") { event.preventDefault(); targetButton.click(); }
+        return;
+      }
       if (targetButton && (targetButton === sortControlRef.current || targetButton === latestRefreshRef.current)) {
+        if (key === "ArrowRight" && groupFavouriteRef.current) {
+          event.preventDefault();
+          groupFavouriteRef.current.focus();
+          return;
+        }
         if (key === "ArrowDown") {
           event.preventDefault();
           focusBrowseIndex(focusIndex);
@@ -2357,8 +2461,8 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         const activeIndex = tileRefs.current.indexOf(targetButton);
         const currentIndex = activeIndex >= 0 ? activeIndex : Math.min(focusIndex, itemCount - 1);
         const target = searchResultFocusTarget(key, currentIndex, itemCount, columns);
-        if (target === "refresh") {
-          if (!event.repeat) searchRefreshButtonRef.current?.focus();
+        if (target === "trigger") {
+          if (!event.repeat) searchControlRef.current?.focus();
         } else if (target !== null) focusBrowseIndex(target);
         return;
       }
@@ -2513,6 +2617,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     // controls; default tile focus is only appropriate while browsing items.
     if (activeGroup && (editingSort || sortReloadFocusGuardRef.current
       || document.activeElement === sortControlRef.current || document.activeElement === sortSelectRef.current
+      || document.activeElement === groupFavouriteRef.current
       || document.activeElement === latestRefreshRef.current || document.activeElement === previousButtonRef.current
       || document.activeElement === mainMenuButtonRef.current)) return;
     if (!activeGroup) {
@@ -2563,10 +2668,28 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
 
   useEffect(() => {
     if (!showSettings && !settingsConfirmation) return;
-    const firstKey = settingsConfirmation ? "confirm-cancel" : "companion-url";
+    const firstKey = settingsConfirmation ? "confirm-cancel" : SETTINGS_FIRST_CONTROL;
     setSettingsFocusKey(firstKey);
     window.requestAnimationFrame(() => settingsControlsRef.current[firstKey]?.focus());
   }, [settingsConfirmation, showSettings]);
+
+  // A failed import leaves nothing focused; start on the recovery action.
+  useEffect(() => {
+    if (state !== "error" || showSettings) return;
+    const frame = window.requestAnimationFrame(() => (retryPlaylistRef.current ?? changePlaylistRecoveryRef.current)?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [showSettings, state]);
+
+  // On a TV the playback controls cover the picture; put them away after a
+  // few idle seconds while the video plays. Any focus move restarts the wait.
+  useEffect(() => {
+    if (!isTvProfile || !selectedTitle || !playerFullscreen || !showFullscreenControls || showPlayerTools || isPlaybackPaused || showVideoInfo) return;
+    const timer = window.setTimeout(() => {
+      setShowFullscreenControls(false);
+      setPlayerFocusIndex(1);
+    }, 6_000);
+    return () => window.clearTimeout(timer);
+  }, [isPlaybackPaused, isTvProfile, playerFocusIndex, playerFullscreen, selectedTitle, showFullscreenControls, showPlayerTools, showVideoInfo]);
 
   const settingsApiKeyEditorWasOpenRef = useRef(false);
   useEffect(() => {
@@ -2653,7 +2776,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
       const providerSourceId = selectedTitle.id.startsWith("xtream:")
         ? makeXtreamClient(playlistUrl)?.sourceFingerprint()
         : undefined;
-      savePlaybackProgress(playbackHistoryItem(selectedTitle, value, providerSourceId));
+      savePlaybackProgress(playbackHistoryItem(selectedTitle, value, providerSourceId, playbackSeriesIdRef.current ?? undefined));
       lastPersistedAtRef.current = Date.now();
       setContinueHistory(loadPlaybackHistory());
     };
@@ -2856,7 +2979,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
                 removePlaybackProgress(selectedTitle.id);
                 setContinueHistory(loadPlaybackHistory());
               }
-              if (nextEpisode) startPlayback(nextEpisode, 0, followingEpisodeFor(nextEpisode));
+              playAdjacentEpisodeRef.current(1);
             }
           },
           onEmbeddedSubtitleTracksChange: (tracks) => {
@@ -2933,7 +3056,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     });
     return () => { cancelled = true; stopPlayer?.(); };
 
-  }, [selectedTitle, selectedTitleSource, nextEpisode, playbackRetryCount, runtime]);
+  }, [selectedTitle, selectedTitleSource, playbackRetryCount, runtime]);
 
   // Delayed release survives React StrictMode's development-only effect replay.
   // The player lifecycle effect above detaches media before this reference is released.
@@ -3326,14 +3449,17 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const editSettingsApiKey = () => {
     setSettingsStatus("");
     setSettingsApiKeyDraft("");
+    setShowSettingsKeyCharacters(false);
     setShowSettingsApiKeyEditor(true);
     window.requestAnimationFrame(() => settingsApiKeyInputRef.current?.focus());
   };
 
   const saveTmdbSettings = () => {
-    const readAccessToken = tmdbTokenDraft.trim();
-    const apiKey = tmdbApiKeyDraft.trim();
-    if (!readAccessToken && !apiKey && !tmdbCredentials.readAccessToken && !tmdbCredentials.apiKey) {
+    // An empty field keeps what is already saved, so entering only one of the
+    // two credentials does not erase the other.
+    const readAccessToken = tmdbTokenDraft.trim() || tmdbCredentials.readAccessToken;
+    const apiKey = tmdbApiKeyDraft.trim() || tmdbCredentials.apiKey;
+    if (!tmdbTokenDraft.trim() && !tmdbApiKeyDraft.trim()) {
       setSettingsStatus("Enter a TMDb Read Access Token or API key before saving."); return;
     }
     saveTmdbCredentials({ readAccessToken, apiKey });
@@ -3341,7 +3467,19 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     setTmdbTokenDraft(""); setTmdbApiKeyDraft("");
     setEditingTmdbToken(false);
     setEditingTmdbApiKey(false);
-    setSettingsStatus("TMDb settings saved securely.");
+    setShowTmdbCharacters(false);
+    setSettingsStatus("TMDb settings saved on this device. Checking them with TMDb…");
+    // The check goes from this device straight to TMDb, like every lookup.
+    const check = ++settingsKeyCheckRef.current;
+    void new TmdbClient({ readAccessToken, apiKey }, (url, init) => runtime.transport.fetch(url, init), import.meta.env.DEV ? "/tmdb-api" : undefined)
+      .search("test", "movie")
+      .then(() => { if (settingsKeyCheckRef.current === check) setSettingsStatus("TMDb settings saved. TMDb accepted them."); })
+      .catch((cause) => {
+        if (settingsKeyCheckRef.current !== check) return;
+        setSettingsStatus(cause instanceof TmdbRequestError && (cause.status === 401 || cause.status === 403)
+          ? "TMDb settings saved, but TMDb rejected them. Check for a typing mistake and enter them again."
+          : "TMDb settings saved. They could not be checked now; check the network connection.");
+      });
   };
 
   const saveSettingsApiKey = () => {
@@ -3354,7 +3492,23 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     setOpenSubtitlesApiKey(apiKey);
     saveOpenSubtitlesApiKey(apiKey);
     setShowSettingsApiKeyEditor(false);
-    setSettingsStatus("OpenSubtitles API key saved securely.");
+    setShowSettingsKeyCharacters(false);
+    setSettingsApiKeyDraft("");
+    setSettingsStatus("OpenSubtitles API key saved on this device. Checking it with OpenSubtitles…");
+    // A mistyped key otherwise shows up only later, in the player. The check
+    // goes from this device straight to OpenSubtitles.
+    const check = ++settingsKeyCheckRef.current;
+    void new OpenSubtitlesClient(apiKey, (url, init) => runtime.transport.fetch(url, init), OPEN_SUBTITLES_BASE_URL)
+      .checkApiKey()
+      .then((accepted) => {
+        if (settingsKeyCheckRef.current !== check) return;
+        setSettingsStatus(accepted
+          ? "OpenSubtitles API key saved. OpenSubtitles accepted it."
+          : "OpenSubtitles API key saved, but OpenSubtitles rejected it. Check for a typing mistake and enter it again.");
+      })
+      .catch(() => {
+        if (settingsKeyCheckRef.current === check) setSettingsStatus("OpenSubtitles API key saved. It could not be checked now; check the network connection.");
+      });
   };
 
   const changePlaylist = () => {
@@ -3366,10 +3520,15 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
     if (!settingsConfirmation) return;
     const action = settingsConfirmation;
     setSettingsConfirmation(null);
-    if (action === "clear-subtitles") {
+    if (action === "clear-subtitles" || action === "clear-tmdb") {
+      if (action === "clear-tmdb") {
+        clearSavedTmdbCredentials();
+        setTmdbCredentials({ readAccessToken: "", apiKey: "" });
+        setSettingsStatus("Saved TMDb credentials removed.");
+        return;
+      }
+      // The dialog promises that only the OpenSubtitles key goes.
       clearSavedOpenSubtitlesSettings();
-      clearSavedTmdbCredentials();
-      setTmdbCredentials({ readAccessToken: "", apiKey: "" });
       setOpenSubtitlesApiKey("");
       setShowSettingsApiKeyEditor(false);
       setSettingsStatus("Saved OpenSubtitles API key removed. Add a new key here when you want subtitle search.");
@@ -3548,6 +3707,90 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const subtitleEpisodeFocusIndex = subtitleFocus.episode;
   const findSubtitleFocusIndex = subtitleFocus.find;
   const firstSubtitleFocusIndex = subtitleFocus.firstResult;
+  // Subtitle quick panel: tracks in the video first, then search results.
+  const subtitleQuickCandidates = [
+    ...embeddedSubtitleTracks.filter((track) => track.playable !== false).map((track) => ({ kind: "embedded" as const, track, label: embeddedSubtitleLabel(track, language) + " · " + translate("Included in video", language) })),
+    ...subtitleResults.map((result) => ({ kind: "external" as const, result, label: result.language.toUpperCase() + " · " + result.releaseName })),
+  ];
+  const subtitleQuickActiveIndex = !isSubtitleAttached || !isSubtitleEnabled ? -1 : subtitleQuickCandidates.findIndex((candidate) => candidate.kind === "embedded"
+    ? activeEmbeddedSubtitleRef.current?.id === candidate.track.id
+    : !activeEmbeddedSubtitleRef.current && activeExternalSubtitleRef.current?.fileId === candidate.result.fileId);
+  const subtitleQuickContext: SubtitleQuickContext = {
+    subtitleAttached: isSubtitleAttached,
+    timingAdjustable: subtitleRendering?.timingAdjustment !== false,
+    sizeAdjustable: subtitleRendering?.styling !== false,
+    candidateCount: subtitleQuickCandidates.length,
+    canSearch: hasSubtitleKey,
+  };
+  const subtitleQuickVisible = subtitleQuickOpen && Boolean(selectedTitle) && playerFullscreen && !showFullscreenControls;
+  const subtitleQuickFocusedRow = subtitleQuickResolvedRow(subtitleQuickRow, subtitleQuickContext);
+  const armSubtitleQuickTimer = () => {
+    if (subtitleQuickTimerRef.current !== null) window.clearTimeout(subtitleQuickTimerRef.current);
+    subtitleQuickTimerRef.current = window.setTimeout(() => {
+      subtitleQuickTimerRef.current = null;
+      setSubtitleQuickOpen(false);
+    }, SUBTITLE_QUICK_IDLE_CLOSE_MS);
+  };
+  const closeSubtitleQuick = () => {
+    if (subtitleQuickTimerRef.current !== null) window.clearTimeout(subtitleQuickTimerRef.current);
+    subtitleQuickTimerRef.current = null;
+    setSubtitleQuickOpen(false);
+  };
+  const runSubtitleQuickKey = (row: SubtitleQuickRow, key: string): boolean => {
+    const action = subtitleQuickKeyAction(key, { row, candidateIndex: subtitleQuickCandidate }, subtitleQuickContext);
+    if (!action) return false;
+    armSubtitleQuickTimer();
+    if (row !== subtitleQuickRow) setSubtitleQuickRow(row);
+    switch (action.kind) {
+      case "move": setSubtitleQuickRow(action.row); break;
+      case "timing": adjustSubtitleTiming(action.deltaSeconds); break;
+      case "candidate": setSubtitleQuickCandidate(action.index); break;
+      case "use-candidate": {
+        const candidate = subtitleQuickCandidates[action.index];
+        setSubtitleQuickCandidate(action.index);
+        if (candidate?.kind === "embedded") selectEmbeddedSubtitle(candidate.track);
+        else if (candidate) void loadSubtitle(candidate.result);
+        break;
+      }
+      case "search": void findSubtitles(); break;
+      case "toggle": toggleSubtitles(); break;
+      case "size": adjustSubtitleFontSize(action.delta); break;
+      case "more":
+        closeSubtitleQuick();
+        setShowFullscreenControls(true);
+        setShowPlayerTools(true);
+        setPlayerFocusIndex(subtitleSearchFocusIndex);
+        break;
+      case "none": break;
+    }
+    return true;
+  };
+  const previousEpisode = selectedTitle && selectedTitleSource !== "local" ? adjacentEpisode(episodeListFor(selectedTitle), selectedTitle.id, -1) : null;
+  const playAdjacentEpisode = (direction: 1 | -1): boolean => {
+    const target = direction > 0 ? nextEpisode : previousEpisode;
+    if (!target) return false;
+    startPlayback(target, 0, followingEpisodeFor(target));
+    return true;
+  };
+  playAdjacentEpisodeRef.current = playAdjacentEpisode;
+  const episodeLabel = (episode: VodCatalogItem) => episode.season !== undefined && episode.episode !== undefined
+    ? `S${episode.season} E${episode.episode}`
+    : episode.title;
+  const nextEpisodePromptVisible = Boolean(nextEpisode && playbackProgress && playerFullscreen && !showFullscreenControls && !subtitleQuickVisible
+    && nextEpisodePromptDue(playbackProgress.currentTimeSeconds, playbackProgress.durationSeconds));
+  nextEpisodePromptKeyRef.current = () => nextEpisodePromptVisible && playAdjacentEpisode(1);
+  subtitleQuickKeyRef.current = (key) => subtitleQuickVisible && runSubtitleQuickKey(subtitleQuickFocusedRow, key);
+  subtitleQuickOpenRef.current = () => {
+    setSubtitleQuickRow(subtitleQuickInitialRow(subtitleQuickContext));
+    setSubtitleQuickCandidate(Math.max(0, subtitleQuickActiveIndex));
+    setSubtitleQuickOpen(true);
+    armSubtitleQuickTimer();
+  };
+  subtitleQuickCloseRef.current = () => {
+    if (!subtitleQuickVisible) return false;
+    closeSubtitleQuick();
+    return true;
+  };
   const continueActionCount = browseCollection === "recent" ? continueHistory.length * 2 : 0;
   const details = detailsTitle ? {
     ...titleDetailsFor(detailsTitle),
@@ -3563,6 +3806,11 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const pickerSeasons = detailsTitle ? [...new Set(detailsEpisodes.map((episode) => episode.season).filter((season): season is number => season !== undefined))].sort((a, b) => a - b) : [];
   const pickerEpisodes = detailsEpisodes.filter((episode) => episodePickerSeason === undefined || episode.season === episodePickerSeason);
   const pickerOptions = episodePickerLevel === "seasons" ? pickerSeasons : pickerEpisodes;
+  // Providers often repeat "Series - S01E02 - " before the episode's own name.
+  const episodeTitleSuffix = (episode: VodCatalogItem) => {
+    const name = episode.title.replace(/^.*\bS\d{1,3}\s*E\d{1,4}\b[\s\-–:.]*/i, "").trim();
+    return name && name !== episode.title.trim() ? name : "";
+  };
   episodePickerOptionRefs.current.length = pickerOptions.length;
 
   const isTvTitleBrowse = state === "ready" && isTvProfile && Boolean(activeGroup) && !selectedTitle && !detailsTitle && !showSettings && !resumeChoice;
@@ -3657,17 +3905,18 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
       <p className="error" role="alert">{error || "The saved playlist could not be imported."}</p>
       <div className="settings-actions">
         {playlistUrl.trim() && <button type="button" ref={retryPlaylistRef} onClick={() => void importPlaylistUrl(playlistUrl)}>Retry saved playlist</button>}
-        <button type="button" onClick={onPlaylistSetup}>Change playlist</button>
+        <button type="button" ref={changePlaylistRecoveryRef} onClick={onPlaylistSetup}>Change playlist</button>
       </div>
     </section>}
     {(state === "ready" || settingsOnOpen) && <section>
       <section className="settings-screen settings-panel" hidden={!showSettings} onFocusCapture={handleSettingsFocusCapture}>
         {settingsConfirmation ? <div className="modal-backdrop"><section className="confirmation-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="settings-confirm-title">
-          <h2 id="settings-confirm-title">{settingsConfirmation === "clear-catalog" ? "Clear local VOD catalogue?" : settingsConfirmation === "clear-subtitles" ? "Remove saved OpenSubtitles API key?" : "Reset all local app data?"}</h2>
+          <h2 id="settings-confirm-title">{settingsConfirmation === "clear-catalog" ? "Clear local VOD catalogue?" : settingsConfirmation === "clear-subtitles" ? "Remove saved OpenSubtitles API key?" : settingsConfirmation === "clear-tmdb" ? "Remove saved TMDb credentials?" : "Reset all local app data?"}</h2>
           <p className="hint">{settingsConfirmation === "clear-catalog"
             ? "This removes downloaded VOD catalogue records. Your saved playlist setting and playback history remain."
             : settingsConfirmation === "clear-subtitles"
               ? "This removes only the OpenSubtitles API key saved by this app. Other local catalogue and subtitle timing data remain."
+              : settingsConfirmation === "clear-tmdb" ? "This removes the TMDb Read Access Token and API key saved by this app. Artwork and title details stop loading until you add them again."
               : "This removes the local catalogue, playback history, saved playlist and subtitle settings, and subtitle timing offsets. Defaults bundled into this app build remain available."}</p>
           <div className="settings-actions">
             <button className={settingsFocusClass("confirm-cancel")} data-settings-focus="confirm-cancel" type="button" ref={(element) => registerSettingsControl("confirm-cancel", element)} onClick={() => setSettingsConfirmation(null)}>Cancel</button>
@@ -3675,9 +3924,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           </div>
         </section></div> : <>
           <h2>Settings</h2>
-          <p className="hint">Playlist URLs and subtitle keys are masked on entry and are never displayed on this screen. The LAN relay address is not a credential.</p>
-          {isTvProfile && runtime.capabilities.supportsCompanion && <CompanionPanel editingServer={editingCompanionServer} onEditingServerChange={setEditingCompanionServer} remoteMode={isTvProfile} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
-          {isTvProfile && runtime.capabilities.supportsLiveRelay && <LiveRelaySettings config={liveRelayConfig} language={language} onSave={(config) => { const saved = saveLiveRelayConfig(config); setLiveRelayConfig(saved); setSettingsStatus("Live subtitle relay settings saved."); }} onRemove={() => { clearLiveRelayConfig(); setLiveRelayConfig(null); setSettingsStatus("Saved live subtitle relay settings removed."); }} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
+          <p className="hint">Saved playlist URLs and keys are never displayed on this screen. A key you are typing stays masked unless you choose Show characters.</p>
           <section className="settings-section">
             <h3>{language === "fi" ? "Käyttöliittymän kieli" : "Interface language"}</h3>
             <RemoteEditable label={language === "fi" ? "Kieli" : "Language"} value={language === "fi" ? "Suomi" : "English"} editing={editingUiLanguage} remoteMode={isTvProfile} className={settingsFocusClass("ui-language")} controlRef={(element) => { uiLanguageControlRef.current = element; registerSettingsControl("ui-language", element); }} onBeginEdit={() => { setEditingUiLanguage(true); window.requestAnimationFrame(() => uiLanguageControlRef.current?.focus()); }} renderEditor={(controlRef) => <label htmlFor="ui-language">{language === "fi" ? "Kieli" : "Language"}<select className={settingsFocusClass("ui-language")} data-settings-focus="ui-language" id="ui-language" value={language} ref={(element) => { uiLanguageControlRef.current = element; registerSettingsControl("ui-language", element); controlRef(element); }} onChange={(event) => setLanguage(event.target.value as UiLanguage)}><option value="fi">Suomi</option><option value="en">English</option></select></label>} />
@@ -3693,6 +3940,40 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             <p className="hint">Experimental. The app downloads movies and episodes itself and keeps up to two minutes buffered, instead of the TV player's short buffer. Titles the app cannot buffer, such as Dolby Vision or DTS, play with the TV player as before. Applies from the next title you start.</p>
             <button className={settingsFocusClass("vod-buffering")} data-settings-focus="vod-buffering" type="button" aria-pressed={bufferedVodStreaming} ref={(element) => registerSettingsControl("vod-buffering", element)} onClick={() => { const next = !bufferedVodStreaming; saveBufferedVodStreaming(next); setBufferedVodStreaming(next); setSettingsStatus(next ? "App buffering turned on for the next title." : "App buffering turned off; titles use the TV player."); }}>{`App buffering: ${bufferedVodStreaming ? "On" : "Off"}`}</button>
           </section>}
+          <section className="settings-section">
+            <h3>Subtitle language</h3>
+            <p className="hint">Search and ranking prefer this language, then fall back to the other supported language.</p>
+            <RemoteEditable label="Preferred subtitle language" value={subtitleLanguagePreference === "fi" ? "Finnish (then English)" : "English (then Finnish)"} editing={editingSubtitleLanguage} remoteMode={isTvProfile} className={settingsFocusClass("subtitle-language")} controlRef={(element) => { subtitleLanguageControlRef.current = element; registerSettingsControl("subtitle-language", element); }} onBeginEdit={() => { setEditingSubtitleLanguage(true); window.requestAnimationFrame(() => (subtitleLanguageControlRef.current as HTMLSelectElement | null)?.focus()); }} renderEditor={(controlRef) => <label htmlFor="subtitle-language-preference">Preferred subtitle language<select className={settingsFocusClass("subtitle-language")} data-settings-focus="subtitle-language" id="subtitle-language-preference" value={subtitleLanguagePreference} ref={(element) => { controlRef(element); subtitleLanguageControlRef.current = element; registerSettingsControl("subtitle-language", element); }} onChange={(event) => { const value = event.target.value as SubtitleLanguage; setSubtitleLanguagePreference(value); saveSubtitleLanguagePreference(value); }}><option value="fi">Finnish (then English)</option><option value="en">English (then Finnish)</option></select></label>} />
+          </section>
+          <section className="settings-section">
+            <h3>OpenSubtitles</h3>
+            <p className="hint" role="status">API key: {hasSubtitleKey ? "Configured (hidden)" : "Not configured"}</p>
+            {showSettingsApiKeyEditor && <div className="subtitle-actions settings-key-editor">
+              <label className="sr-only" htmlFor="settings-opensubtitles-api-key">New OpenSubtitles API key</label>
+              <input className={settingsFocusClass("api-key-input")} data-settings-focus="api-key-input" id="settings-opensubtitles-api-key" type={showSettingsKeyCharacters ? "text" : "password"} autoCapitalize="off" autoCorrect="off" spellCheck={false} value={settingsApiKeyDraft} onChange={(event) => setSettingsApiKeyDraft(event.target.value)} autoComplete="off" ref={(element) => { settingsApiKeyInputRef.current = element; registerSettingsControl("api-key-input", element); }} />
+              <button className={settingsFocusClass("api-key-show")} data-settings-focus="api-key-show" type="button" aria-pressed={showSettingsKeyCharacters} ref={(element) => registerSettingsControl("api-key-show", element)} onClick={() => setShowSettingsKeyCharacters((shown) => !shown)}>{showSettingsKeyCharacters ? "Hide characters" : "Show characters"}</button>
+              <button className={settingsFocusClass("api-key-save")} data-settings-focus="api-key-save" type="button" ref={(element) => registerSettingsControl("api-key-save", element)} onClick={saveSettingsApiKey}>Save API key</button>
+              <button className={settingsFocusClass("api-key-cancel")} data-settings-focus="api-key-cancel" type="button" ref={(element) => registerSettingsControl("api-key-cancel", element)} onClick={() => setShowSettingsApiKeyEditor(false)}>Cancel</button>
+            </div>}
+            {!showSettingsApiKeyEditor && <button className={settingsFocusClass("api-key-edit")} data-settings-focus="api-key-edit" type="button" ref={(element) => registerSettingsControl("api-key-edit", element)} onClick={editSettingsApiKey}>{hasSubtitleKey ? "Change OpenSubtitles API key" : "Add OpenSubtitles API key"}</button>}
+            {hasSubtitleKey && <button className={`quiet-danger ${settingsFocusClass("remove-api-key")}`} data-settings-focus="remove-api-key" type="button" ref={(element) => registerSettingsControl("remove-api-key", element)} onClick={() => setSettingsConfirmation("clear-subtitles")}>Remove saved API key</button>}
+          </section>
+          <section className="settings-section">
+            <h3>TMDb metadata</h3>
+            <p className="hint">Read Access Token is preferred; the API key is an optional fallback. Credentials stay hidden.</p>
+            <p className="hint" role="status">Read Access Token: {tmdbCredentials.readAccessToken ? "Configured (hidden)" : "Not configured"} · API key: {tmdbCredentials.apiKey ? "Configured (hidden)" : "Not configured"}</p>
+            <div className="settings-key-fields">
+              <RemoteEditable label="TMDb Read Access Token" value={tmdbCredentials.readAccessToken ? "Configured (hidden)" : "Not configured"} editing={editingTmdbToken} remoteMode={isTvProfile} className={settingsFocusClass("tmdb-token-input")} controlRef={(element) => { tmdbTokenControlRef.current = element; registerSettingsControl("tmdb-token-input", element); }} onBeginEdit={() => { setEditingTmdbToken(true); window.requestAnimationFrame(() => settingsControlsRef.current["tmdb-token-input"]?.focus()); }} renderEditor={(controlRef) => <label htmlFor="tmdb-read-token">TMDb Read Access Token<input className={settingsFocusClass("tmdb-token-input")} data-settings-focus="tmdb-token-input" id="tmdb-read-token" type={showTmdbCharacters ? "text" : "password"} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="New Read Access Token" value={tmdbTokenDraft} onChange={(event) => setTmdbTokenDraft(event.target.value)} autoComplete="off" ref={(element) => { tmdbTokenControlRef.current = element; registerSettingsControl("tmdb-token-input", element); controlRef(element); }} /></label>} />
+              <RemoteEditable label="TMDb API key fallback" value={tmdbCredentials.apiKey ? "Configured (hidden)" : "Not configured"} editing={editingTmdbApiKey} remoteMode={isTvProfile} className={settingsFocusClass("tmdb-key-input")} controlRef={(element) => { tmdbApiKeyControlRef.current = element; registerSettingsControl("tmdb-key-input", element); }} onBeginEdit={() => { setEditingTmdbApiKey(true); window.requestAnimationFrame(() => settingsControlsRef.current["tmdb-key-input"]?.focus()); }} renderEditor={(controlRef) => <label htmlFor="tmdb-api-key">TMDb API key fallback<input className={settingsFocusClass("tmdb-key-input")} data-settings-focus="tmdb-key-input" id="tmdb-api-key" type={showTmdbCharacters ? "text" : "password"} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="Optional API key fallback" value={tmdbApiKeyDraft} onChange={(event) => setTmdbApiKeyDraft(event.target.value)} autoComplete="off" ref={(element) => { tmdbApiKeyControlRef.current = element; registerSettingsControl("tmdb-key-input", element); controlRef(element); }} /></label>} />
+            </div>
+            <div className="settings-actions settings-key-actions">
+              <button className={settingsFocusClass("tmdb-show")} data-settings-focus="tmdb-show" type="button" aria-pressed={showTmdbCharacters} ref={(element) => registerSettingsControl("tmdb-show", element)} onClick={() => setShowTmdbCharacters((shown) => !shown)}>{showTmdbCharacters ? "Hide characters" : "Show characters"}</button>
+              <button className={settingsFocusClass("tmdb-save")} data-settings-focus="tmdb-save" type="button" ref={(element) => registerSettingsControl("tmdb-save", element)} onClick={saveTmdbSettings}>Save TMDb settings</button>
+              <button className={settingsFocusClass("tmdb-cancel")} data-settings-focus="tmdb-cancel" type="button" ref={(element) => registerSettingsControl("tmdb-cancel", element)} onClick={() => { if (!tmdbTokenDraft && !tmdbApiKeyDraft && (tmdbCredentials.readAccessToken || tmdbCredentials.apiKey)) { setSettingsConfirmation("clear-tmdb"); return; } setTmdbTokenDraft(""); setTmdbApiKeyDraft(""); setShowTmdbCharacters(false); }}>{!tmdbTokenDraft && !tmdbApiKeyDraft && (tmdbCredentials.readAccessToken || tmdbCredentials.apiKey) ? "Remove saved TMDb credentials" : "Clear edits"}</button>
+            </div>
+          </section>
+          {isTvProfile && runtime.capabilities.supportsCompanion && <CompanionPanel editingServer={editingCompanionServer} onEditingServerChange={setEditingCompanionServer} remoteMode={isTvProfile} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
+          {isTvProfile && runtime.capabilities.supportsLiveRelay && <LiveRelaySettings config={liveRelayConfig} language={language} onSave={(config) => { const saved = saveLiveRelayConfig(config); setLiveRelayConfig(saved); setSettingsStatus("Live subtitle relay settings saved."); }} onRemove={() => { clearLiveRelayConfig(); setLiveRelayConfig(null); setSettingsStatus("Saved live subtitle relay settings removed."); }} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
           {!isTvProfile && <section className="settings-section">
             <h3>TV connection</h3>
             <p className="hint">Pair each TV once, then choose the named target before sending playback. On Vite development, an empty relay address uses the local /api proxy.</p>
@@ -3718,36 +3999,6 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             {webTvConnectionStatus && <p className="hint" role="status" aria-live="polite">{webTvConnectionStatus}</p>}
           </section>}
           <section className="settings-section">
-            <h3>Subtitle language</h3>
-            <p className="hint">Search and ranking prefer this language, then fall back to the other supported language.</p>
-            <RemoteEditable label="Preferred subtitle language" value={subtitleLanguagePreference === "fi" ? "Finnish (then English)" : "English (then Finnish)"} editing={editingSubtitleLanguage} remoteMode={isTvProfile} className={settingsFocusClass("subtitle-language")} controlRef={(element) => { subtitleLanguageControlRef.current = element; registerSettingsControl("subtitle-language", element); }} onBeginEdit={() => { setEditingSubtitleLanguage(true); window.requestAnimationFrame(() => (subtitleLanguageControlRef.current as HTMLSelectElement | null)?.focus()); }} renderEditor={(controlRef) => <label htmlFor="subtitle-language-preference">Preferred subtitle language<select className={settingsFocusClass("subtitle-language")} data-settings-focus="subtitle-language" id="subtitle-language-preference" value={subtitleLanguagePreference} ref={(element) => { controlRef(element); subtitleLanguageControlRef.current = element; registerSettingsControl("subtitle-language", element); }} onChange={(event) => { const value = event.target.value as SubtitleLanguage; setSubtitleLanguagePreference(value); saveSubtitleLanguagePreference(value); }}><option value="fi">Finnish (then English)</option><option value="en">English (then Finnish)</option></select></label>} />
-          </section>
-          <section className="settings-section">
-            <h3>OpenSubtitles</h3>
-            <p className="hint" role="status">API key: {hasSubtitleKey ? "Configured (hidden)" : "Not configured"}</p>
-            {showSettingsApiKeyEditor && <div className="subtitle-actions settings-key-editor">
-              <label className="sr-only" htmlFor="settings-opensubtitles-api-key">New OpenSubtitles API key</label>
-              <input className={settingsFocusClass("api-key-input")} data-settings-focus="api-key-input" id="settings-opensubtitles-api-key" type="password" value={settingsApiKeyDraft} onChange={(event) => setSettingsApiKeyDraft(event.target.value)} autoComplete="off" ref={(element) => { settingsApiKeyInputRef.current = element; registerSettingsControl("api-key-input", element); }} />
-              <button className={settingsFocusClass("api-key-save")} data-settings-focus="api-key-save" type="button" ref={(element) => registerSettingsControl("api-key-save", element)} onClick={saveSettingsApiKey}>Save API key</button>
-              <button className={settingsFocusClass("api-key-cancel")} data-settings-focus="api-key-cancel" type="button" ref={(element) => registerSettingsControl("api-key-cancel", element)} onClick={() => setShowSettingsApiKeyEditor(false)}>Cancel</button>
-            </div>}
-            {!showSettingsApiKeyEditor && <button className={settingsFocusClass("api-key-edit")} data-settings-focus="api-key-edit" type="button" ref={(element) => registerSettingsControl("api-key-edit", element)} onClick={editSettingsApiKey}>{hasSubtitleKey ? "Change OpenSubtitles API key" : "Add OpenSubtitles API key"}</button>}
-            {hasSubtitleKey && <button className={`quiet-danger ${settingsFocusClass("remove-api-key")}`} data-settings-focus="remove-api-key" type="button" ref={(element) => registerSettingsControl("remove-api-key", element)} onClick={() => setSettingsConfirmation("clear-subtitles")}>Remove saved API key</button>}
-          </section>
-          <section className="settings-section">
-            <h3>TMDb metadata</h3>
-            <p className="hint">Read Access Token is preferred; the API key is an optional fallback. Credentials stay hidden.</p>
-            <p className="hint" role="status">Read Access Token: {tmdbCredentials.readAccessToken ? "Configured (hidden)" : "Not configured"} · API key: {tmdbCredentials.apiKey ? "Configured (hidden)" : "Not configured"}</p>
-            <div className="settings-key-fields">
-              <RemoteEditable label="TMDb Read Access Token" value={tmdbCredentials.readAccessToken ? "Configured (hidden)" : "Not configured"} editing={editingTmdbToken} remoteMode={isTvProfile} className={settingsFocusClass("tmdb-token-input")} controlRef={(element) => { tmdbTokenControlRef.current = element; registerSettingsControl("tmdb-token-input", element); }} onBeginEdit={() => { setEditingTmdbToken(true); window.requestAnimationFrame(() => settingsControlsRef.current["tmdb-token-input"]?.focus()); }} renderEditor={(controlRef) => <label htmlFor="tmdb-read-token">TMDb Read Access Token<input className={settingsFocusClass("tmdb-token-input")} data-settings-focus="tmdb-token-input" id="tmdb-read-token" type="password" placeholder="New Read Access Token" value={tmdbTokenDraft} onChange={(event) => setTmdbTokenDraft(event.target.value)} autoComplete="off" ref={(element) => { tmdbTokenControlRef.current = element; registerSettingsControl("tmdb-token-input", element); controlRef(element); }} /></label>} />
-              <RemoteEditable label="TMDb API key fallback" value={tmdbCredentials.apiKey ? "Configured (hidden)" : "Not configured"} editing={editingTmdbApiKey} remoteMode={isTvProfile} className={settingsFocusClass("tmdb-key-input")} controlRef={(element) => { tmdbApiKeyControlRef.current = element; registerSettingsControl("tmdb-key-input", element); }} onBeginEdit={() => { setEditingTmdbApiKey(true); window.requestAnimationFrame(() => settingsControlsRef.current["tmdb-key-input"]?.focus()); }} renderEditor={(controlRef) => <label htmlFor="tmdb-api-key">TMDb API key fallback<input className={settingsFocusClass("tmdb-key-input")} data-settings-focus="tmdb-key-input" id="tmdb-api-key" type="password" placeholder="Optional API key fallback" value={tmdbApiKeyDraft} onChange={(event) => setTmdbApiKeyDraft(event.target.value)} autoComplete="off" ref={(element) => { tmdbApiKeyControlRef.current = element; registerSettingsControl("tmdb-key-input", element); controlRef(element); }} /></label>} />
-            </div>
-            <div className="settings-actions settings-key-actions">
-              <button className={settingsFocusClass("tmdb-save")} data-settings-focus="tmdb-save" type="button" ref={(element) => registerSettingsControl("tmdb-save", element)} onClick={saveTmdbSettings}>Save TMDb settings</button>
-              <button className={settingsFocusClass("tmdb-cancel")} data-settings-focus="tmdb-cancel" type="button" ref={(element) => registerSettingsControl("tmdb-cancel", element)} onClick={() => { setTmdbTokenDraft(""); setTmdbApiKeyDraft(""); }}>Clear edits</button>
-            </div>
-          </section>
-          <section className="settings-section">
             <h3>Local catalogue data</h3>
             <p className="hint">Playback history and per-title subtitle timing are kept separately from your playlist.</p>
             <button className={settingsFocusClass("clear-catalog")} data-settings-focus="clear-catalog" type="button" ref={(element) => registerSettingsControl("clear-catalog", element)} onClick={() => setSettingsConfirmation("clear-catalog")}>Clear local VOD catalogue</button>
@@ -3757,7 +4008,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             <p className="hint">Resetting removes all local app data and cannot be undone.</p>
             <button className={`danger-button ${settingsFocusClass("reset-all")}`} data-settings-focus="reset-all" type="button" ref={(element) => registerSettingsControl("reset-all", element)} onClick={() => setSettingsConfirmation("reset-all")}>Reset all local app data</button>
           </section>
-          {settingsStatus && <p className="hint" role="status" aria-live="polite">{settingsStatus}</p>}
+          {settingsStatus && <p className="settings-status-toast" role="status" aria-live="polite">{settingsStatus}</p>}
         </>}
       </section>
       {!showSettings && (detailsTitle && details ? <section className="title-details" aria-labelledby="title-details-heading">
@@ -3842,10 +4093,12 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
                     window.requestAnimationFrame(() => episodePickerOptionRefs.current[0]?.focus());
                   } else {
                     setDetailsEpisodeId(option.id); setEpisodePickerOpen(false); setDetailsFocusIndex(2);
-                    window.requestAnimationFrame(() => detailsControlsRef.current[2]?.focus());
+                    playFromDetails(option);
                   }
                 }}
-              >{typeof option === "number" ? `Season ${option}` : option.episode !== undefined ? `Episode ${option.episode}` : <span translate="no">{option.title}</span>}</button>)}
+              >{typeof option === "number" ? `Season ${option}` : option.episode !== undefined
+                ? <>{`Episode ${option.episode}`}{episodeTitleSuffix(option) && <span className="episode-picker-title" translate="no"> · {episodeTitleSuffix(option)}</span>}{loadPlaybackHistory().some((item) => item.id === option.id) && <span className="episode-picker-progress"> · In progress</span>}</>
+                : <span translate="no">{option.title}</span>}</button>)}
             </div>
           </section>
         </div>}
@@ -3898,7 +4151,24 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           {(playbackStatus === PLAYBACK_UNAVAILABLE_MESSAGE || playbackStatus === LOCAL_PLAYBACK_ERROR_MESSAGE || playbackStatus === PLAYBACK_CLEANUP_MESSAGE || (playbackStatus === "Paused" && playbackDiagnostics)) && <div className="playback-error-overlay" role="alert"><strong>{playbackStatus === "Paused" ? "Playback has not started" : "Video unavailable"}</strong><span>{playbackStatus}</span>{playbackDiagnostics && <span>{playbackDiagnostics}</span>}</div>}
           {showVideoInfo && <StreamInfoOverlay playerRef={playerRef} />}
           {visibleSubtitle && <p className="subtitle-overlay" aria-live="off" style={{ fontSize: subtitleFontSize + "rem" }}><span translate="no">{visibleSubtitle}</span></p>}
-          {subtitleTimingAvailable && isSubtitleAttached && isSubtitleOffsetVisible && <div className="subtitle-offset-overlay" aria-live="polite">Subtitle offset {formatSubtitleTimingOffset(subtitleTimingOffsetSeconds)}</div>}
+          {subtitleTimingAvailable && isSubtitleAttached && isSubtitleOffsetVisible && !subtitleQuickVisible && <div className="subtitle-offset-overlay" aria-live="polite">Subtitle offset {formatSubtitleTimingOffset(subtitleTimingOffsetSeconds)}{playerFullscreen && !showFullscreenControls && !isTouchProfile && <span className="subtitle-offset-hint">▲ Adjust</span>}</div>}
+          {nextEpisodePromptVisible && nextEpisode && <button type="button" tabIndex={-1} className="next-episode-prompt" onClick={() => { playAdjacentEpisode(1); }}>
+            <span>Next episode</span> · <span translate="no">{episodeLabel(nextEpisode)}</span>{!isTouchProfile && <span className="next-episode-prompt-key">OK</span>}
+          </button>}
+          {subtitleQuickVisible && <SubtitleQuickPanel
+            row={subtitleQuickFocusedRow}
+            context={subtitleQuickContext}
+            timingLabel={formatSubtitleTimingOffset(subtitleTimingOffsetSeconds)}
+            candidateLabel={subtitleQuickCandidates[Math.min(subtitleQuickCandidate, subtitleQuickCandidates.length - 1)]?.label ?? ""}
+            candidatePosition={Math.min(subtitleQuickCandidate, Math.max(0, subtitleQuickCandidates.length - 1)) + 1}
+            candidateActive={subtitleQuickActiveIndex >= 0 && subtitleQuickActiveIndex === Math.min(subtitleQuickCandidate, subtitleQuickCandidates.length - 1)}
+            subtitlesOn={isSubtitleEnabled}
+            sizeLabel={Math.round(subtitleFontSize / 2.3 * 100) + " %"}
+            status={subtitleStatus}
+            apiKeyMissing={!hasSubtitleKey}
+            tvProfile={isTvProfile}
+            onKey={(row, key) => { runSubtitleQuickKey(row, key); }}
+          />}
         </div>
         {isTouchProfile && playbackProgress && (!playerFullscreen || showFullscreenControls || playbackStatus === "Paused" || isSkipFeedbackVisible) && <PlaybackSeekControls progress={playbackProgress} formatTime={formatPlaybackTime} onSeek={(seconds) => {
           const player = playerRef.current;
@@ -3919,7 +4189,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         <div className="player-controls" aria-label="Playback controls">
           <button className={playerFocusIndex === playbackToggleFocusIndex ? remoteFocusClass : ""} type="button" onClick={togglePlayback} aria-label={isPlaybackPaused ? "Play video" : "Pause video"} aria-pressed={!isPlaybackPaused} ref={playerTogglePlaybackButtonRef}>{isPlaybackPaused ? "Play" : "Pause"}</button>
           <button className={playerFocusIndex === restartFocusIndex ? remoteFocusClass : ""} type="button" onClick={restartVideo} ref={playerRestartButtonRef}>{playbackCleanupBlocked ? "Retry" : "Restart"}</button>
-          {nextEpisode && <button className={playerFocusIndex === playerNextEpisodeFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => startPlayback(nextEpisode, 0, followingEpisodeFor(nextEpisode))} ref={playerNextEpisodeButtonRef}>Play next episode</button>}
+          {nextEpisode && <button className={playerFocusIndex === playerNextEpisodeFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => { playAdjacentEpisode(1); }} ref={playerNextEpisodeButtonRef}>Next episode · <span translate="no">{episodeLabel(nextEpisode)}</span></button>}
           <button className={playerFocusIndex === fullscreenFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => { if (isTouchProfile && playerFullscreen) setShowFullscreenControls(false); else toggleFullscreen(); }} ref={playerFullscreenButtonRef}>{isTouchProfile && playerFullscreen ? "Hide controls" : playerFullscreen ? "Exit full screen" : "Full screen"}</button>
           <button className={playerFocusIndex === subtitleToggleFocusIndex ? remoteFocusClass : ""} type="button" onClick={isSubtitleAttached ? toggleSubtitles : () => { setShowPlayerTools(true); setPlayerFocusIndex(infoFocusIndex); window.requestAnimationFrame(() => playerInfoButtonRef.current?.focus()); }} aria-label={isSubtitleAttached ? "Subtitles" : "Find subtitles"} aria-pressed={isSubtitleAttached ? isSubtitleEnabled : undefined} ref={subtitleToggleButtonRef}>{isSubtitleAttached ? `Subtitles: ${isSubtitleEnabled ? "On" : "Off"}` : "Find subtitles"}</button>
           <button className={playerFocusIndex === infoFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => setShowPlayerTools((visible) => !visible)} aria-expanded={showPlayerTools} ref={playerInfoButtonRef}>Subtitles &amp; more</button>
@@ -3930,6 +4200,7 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             <button className={playerFocusIndex === subtitleSmallerFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => adjustSubtitleFontSize(-.2)} disabled={subtitleRendering?.styling === false} ref={subtitleSmallerButtonRef}>Subtitle A−</button>
             <button className={playerFocusIndex === subtitleLargerFocusIndex ? remoteFocusClass : ""} type="button" onClick={() => adjustSubtitleFontSize(.2)} disabled={subtitleRendering?.styling === false} ref={subtitleLargerButtonRef}>Subtitle A+</button>
           </>}
+          {playerFullscreen && !isTouchProfile && <span className="remote-key-hint player-shortcut-hint"><span>Press Up during playback for subtitle timing and choice</span>{(nextEpisode || previousEpisode) && isTvProfile && <span className="player-shortcut-extra">CH ▲▼ changes episode</span>}</span>}
           <span className={"playback-status " + ([PLAYBACK_UNAVAILABLE_MESSAGE, LOCAL_PLAYBACK_ERROR_MESSAGE, PLAYBACK_CLEANUP_MESSAGE].includes(playbackStatus) ? "error" : "")} role="status" aria-live="polite">{playbackStatus}</span>
         </div>
         {showPlayerTools && <section className="subtitles">
@@ -3993,9 +4264,14 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
               <option value="year">Release year (newest)</option>
             </select>
           </label>} />}
+          {browseMode !== "latest" && !isLatestVirtualGroup(activeGroup) && groups.some((group) => group.id === activeGroup.id) && <button className="quiet-button group-favourite-button" type="button" ref={groupFavouriteRef} aria-pressed={favouriteGroupIds.includes(activeGroup.id)} onClick={() => {
+            // Works on remotes without colour keys, unlike the Red shortcut.
+            const nextFavourite = !favouriteGroupIds.includes(activeGroup.id);
+            setFavouriteGroupIds(setFavouriteGroup(activeGroup.id, nextFavourite));
+          }}>{favouriteGroupIds.includes(activeGroup.id) ? "★ Favourite" : "☆ Add favourite"}</button>}
           {browseMode === "latest" && <button className={browseControlFocus === "latest-refresh" ? remoteFocusClass : ""} type="button" ref={latestRefreshRef} onFocus={() => setBrowseControlFocus("latest-refresh")} onBlur={() => setBrowseControlFocus(null)} onClick={() => void openLatest(activeGroup?.contentType === "series" ? "series" : "movie", true)}>Refresh Latest</button>}
         </div>
-        {isTvProfile && <p className="remote-key-hint tv-title-list-hint">{browseMode === "latest" ? "Use the arrow keys to browse titles · Up from the first row returns to refresh" : "Use the arrow keys to browse titles · Up from the first row returns to sorting"}</p>}
+        {isTvProfile && <p className="remote-key-hint tv-title-list-hint">{browseMode === "latest" ? "Use the arrow keys to browse titles · Up from the first row returns to refresh" : "Use the arrow keys to browse titles · Down past the last row opens the next page"}</p>}
         <div className={isTvProfile ? "tv-title-list-viewport fixed-list-viewport" : ""} ref={isTvProfile ? titleListViewportRef : undefined}>
         {catalogStatus && <p className="hint browse-status" role="status" aria-live="polite">{catalogStatus}</p>}
         <div className={"groups title-grid" + (isTvProfile ? " tv-title-list" : "")}>

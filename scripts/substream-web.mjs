@@ -125,7 +125,7 @@ async function createSourceSnapshot() {
 async function packagePublicBuild(outputArg) {
   const env = { ...process.env, PUBLIC_BUILD: "1", CHROMIUM47_PREVIEW: "0" };
   delete env.PERSONAL_BUILD;
-  delete env.TIZEN_COMPAT_TARGET;
+  delete env.TIZEN_BUILD;
   for (const key of Object.keys(env)) if (key.startsWith("VITE_")) delete env[key];
   execFileSync("npm", ["run", "build:public"], { cwd: projectRoot, env, stdio: "inherit" });
 

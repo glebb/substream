@@ -48,6 +48,8 @@ export interface BrowserVodRemuxOptions {
   startupBufferSeconds?: number;
   /** Provider range request size with read-ahead; omitted keeps the 2 MiB default without read-ahead. */
   rangeRequestBytes?: number;
+  /** Upper bound for speed-adaptive read-ahead. */
+  maxRangeRequestBytes?: number;
   mediaSourceConstructor?: MediaSourceConstructor;
   workerFactory?: () => RemuxWorker;
 }
@@ -107,6 +109,7 @@ export class BrowserVodRemuxSession {
   private durationSeconds: number | undefined;
   /** Recent worker byte counts for a rolling download-speed estimate. */
   private downloadSamples: Array<{ at: number; bytes: number }> = [];
+  private requestBytes: number | undefined;
 
   constructor(private readonly video: HTMLVideoElement, private readonly options: BrowserVodRemuxOptions) {
     const seconds = (value: number | undefined, fallback: number, max: number) =>
@@ -173,6 +176,7 @@ export class BrowserVodRemuxSession {
             ...(this.options.rejectDolbyVision === true ? { rejectDolbyVision: true } : {}),
             ...(this.options.splitTracks === true ? { splitTracks: true } : {}),
             ...(this.options.rangeRequestBytes !== undefined ? { rangeRequestBytes: this.options.rangeRequestBytes } : {}),
+            ...(this.options.maxRangeRequestBytes !== undefined ? { maxRangeRequestBytes: this.options.maxRangeRequestBytes } : {}),
           });
         } catch { this.fail("processing-failed"); }
       });
@@ -204,13 +208,14 @@ export class BrowserVodRemuxSession {
    * Rolling provider download speed and the file's average bitrate, both in
    * bits per second. Download speed below the average bitrate cannot keep up.
    */
-  getDownloadStats(): { downloadBitsPerSecond?: number; averageBitsPerSecond?: number } {
+  getDownloadStats(): { downloadBitsPerSecond?: number; averageBitsPerSecond?: number; requestBytes?: number } {
     const first = this.downloadSamples[0];
     const last = this.downloadSamples.at(-1);
     const elapsed = first && last ? (last.at - first.at) / 1000 : 0;
     return {
       ...(first && last && elapsed >= 2 && last.bytes >= first.bytes ? { downloadBitsPerSecond: (last.bytes - first.bytes) * 8 / elapsed } : {}),
       ...(this.sourceBytes && this.durationSeconds ? { averageBitsPerSecond: this.sourceBytes * 8 / this.durationSeconds } : {}),
+      ...(this.requestBytes ? { requestBytes: this.requestBytes } : {}),
     };
   }
 
@@ -284,6 +289,7 @@ export class BrowserVodRemuxSession {
         // The worker reports once a second; keep about ten seconds.
         if (this.downloadSamples.length > 11) this.downloadSamples.shift();
       }
+      if (Number.isSafeInteger(message.requestBytes) && message.requestBytes! > 0) this.requestBytes = message.requestBytes;
     } else if (message.type === "chunk") {
       if (!(message.buffer instanceof ArrayBuffer) || message.buffer.byteLength === 0
         || message.buffer.byteLength > VOD_REMUX_MAX_CHUNK_BYTES || (this.pendingChunk && (!this.pendingChunkCredited || this.queuedChunk)) || this.awaitingAck || !this.buffer

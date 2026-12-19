@@ -142,7 +142,8 @@ the first install; packaging, installation, and launch failures stop the
 remaining deployment steps. The CLI output is suppressed so it does not print
 connection details.
 
-The same dispatcher preserves Samsung's existing signing flow:
+The same dispatcher preserves Samsung's existing signing flow. Both names
+install the same package; they select which configured TV receives it:
 
 ```sh
 npm run deploy tizen3
@@ -150,7 +151,7 @@ npm run deploy tizen6
 ```
 
 Do not combine the webOS build with `PERSONAL_BUILD`, `PUBLIC_BUILD`,
-`CHROMIUM47_PREVIEW`, or `TIZEN_COMPAT_TARGET` shell modes. The webOS commands
+`CHROMIUM47_PREVIEW`, or `TIZEN_BUILD` shell modes. The webOS commands
 select and validate the intended clean or personal mode themselves. The
 personal app build reads `.env`; the LG CLI subprocess receives an allowlisted
 runtime environment and keeps its SSH key in the CLI's external key store.

@@ -6,6 +6,10 @@ export { isBackKey, isRedKey, normalizedRemoteKey };
  * the browser receives them. Some models expose red under legacy key names. */
 const TV_INPUT_PRIVILEGE_KEYS = ["MediaPlayPause", "MediaPlay", "MediaPause", "MediaRewind", "MediaFastForward", "Info", "ColorF0Red"];
 
+/** Registered one by one after the batch: a model that lacks one of these
+ * must not lose the playback keys above. */
+const TV_INPUT_OPTIONAL_KEYS = ["ChannelUp", "ChannelDown", "MediaTrackNext", "MediaTrackPrevious"];
+
 interface TizenInputDevice {
   registerKeyBatch(keys: string[], onSuccess?: () => void, onError?: (error: unknown) => void): void;
   registerKey(key: string): void;
@@ -25,5 +29,8 @@ export function registerTizenPlaybackKeys(): void {
     for (const key of TV_INPUT_PRIVILEGE_KEYS) {
       try { input.registerKey(key); } catch { /* Key support varies by TV model. */ }
     }
+  }
+  for (const key of TV_INPUT_OPTIONAL_KEYS) {
+    try { input.registerKey(key); } catch { /* Key support varies by TV model. */ }
   }
 }

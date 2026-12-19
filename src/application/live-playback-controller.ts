@@ -8,6 +8,14 @@ export interface LivePlaybackControllerOptions {
   prepareRelay?(signal: CancellationSignal): Promise<void>;
   createDirect(): MediaPlayer | null;
   directStreamUrl: string;
+  /**
+   * Optional first choice, tried before relay and direct playback: a player
+   * that loads `preferredStreamUrl` itself. If it fails before it has played,
+   * it is released and the usual relay-or-direct start follows.
+   */
+  createPreferred?(): MediaPlayer | null;
+  preferredStreamUrl?: string;
+  onPreferredState?(state: "active" | "failed"): void;
   createRelay?(): RelayMediaPlayer | null;
   onPlayer(player: MediaPlayer | null): void;
   onState?(state: PlaybackState): void;
@@ -54,9 +62,44 @@ export class LivePlaybackController {
     const generation = ++this.generation;
     this.starting = (async () => {
       try { if (this.options.prepareRelay) await this.options.prepareRelay(this.preparationAbort.signal); } catch { /* Discovery failure retains direct playback. */ }
-      if (this.isSession(generation)) await this.startRelayOrDirect(generation);
+      if (this.isSession(generation) && !this.startPreferred(generation)) await this.startRelayOrDirect(generation);
     })().finally(() => { this.starting = null; });
     return this.starting;
+  }
+
+  private startPreferred(generation: number): boolean {
+    const url = this.options.preferredStreamUrl;
+    const preferred = url ? this.options.createPreferred?.() ?? null : null;
+    if (!preferred || !url) return false;
+    let played = false, abandoned = false;
+    this.player = preferred;
+    this.ownedPlayers.add(preferred);
+    this.options.onPlayer(preferred);
+    this.options.onPreferredState?.("active");
+    this.bindHandlers(preferred, generation, (state) => {
+      if (state === "playing") played = true;
+      if (state !== "error" || played) return false;
+      if (abandoned) return true;
+      abandoned = true;
+      void this.abandonPreferred(preferred, generation);
+      return true;
+    });
+    preferred.load(url);
+    return true;
+  }
+
+  /** Frees the provider connection before the next player opens its own. */
+  private async abandonPreferred(preferred: MediaPlayer, generation: number): Promise<void> {
+    this.detach(preferred);
+    this.options.onPreferredState?.("failed");
+    try {
+      if (preferred.dispose) await disposeWithTimeout(preferred, this.cleanupTimeoutMs); else preferred.destroy();
+      this.ownedPlayers.delete(preferred);
+    } catch {
+      this.options.onState?.("error");
+      return;
+    }
+    if (this.isSession(generation)) await this.startRelayOrDirect(generation);
   }
 
   private async startRelayOrDirect(generation: number): Promise<void> {
@@ -92,9 +135,15 @@ export class LivePlaybackController {
     this.player = player;
     this.ownedPlayers.add(player);
     this.options.onPlayer(player);
+    this.bindHandlers(player, generation, undefined, relay);
+  }
+
+  /** `intercept` may consume a state change, such as an error that triggers a fallback. */
+  private bindHandlers(player: MediaPlayer, generation: number, intercept?: (state: PlaybackState) => boolean, relay = false): void {
     player.setEventHandlers({
       onStateChange: (state) => {
         if (!this.isCurrent(generation, player)) return;
+        if (intercept?.(state)) return;
         if (state === "error" && relay) {
           if (this.startingRelay === player) { this.relayErrorDuringStart = player; return; }
           if (this.recovery) return;

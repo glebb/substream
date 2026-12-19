@@ -15,8 +15,12 @@ export const WEBOS_BUFFERED_VOD_PROFILE: BufferedVodStreamingProfile = {
   // Start with a cushion that absorbs the slower first seconds of download.
   startupBufferSeconds: 10,
   // Fewer, larger provider requests; per-request latency limits sequential
-  // reads. 4 MiB keeps a slow (~5 Mbit/s) provider well inside the timeout.
+  // reads. 4 MiB keeps a slow (~5 Mbit/s) provider well inside the timeout,
+  // growing with measured speed: at ~40 Mbit/s a 4 MiB request spends a
+  // third of its time on the redirect and first byte, and the measured
+  // provider refuses a second parallel connection.
   rangeRequestBytes: 4 * 1024 * 1024,
+  maxRangeRequestBytes: 16 * 1024 * 1024,
 };
 const BUFFERED_VOD_CONTAINER = /\.(?:mkv|mp4|m4v|mov|webm)(?:[?#]|$)/i;
 

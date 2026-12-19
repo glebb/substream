@@ -98,7 +98,7 @@ describe("HtmlVideoPlayer", () => {
     player.load(url);
     expect(remuxInstances).toHaveLength(1);
     expect(remuxInstances[0]!.start).toHaveBeenCalledWith(url);
-    expect(remuxInstances[0]!.handlers).toMatchObject({ forwardBufferSeconds: 120, backBufferSeconds: 10, allowAudioConversion: false, rejectDolbyVision: true, splitTracks: true, startupBufferSeconds: 10, rangeRequestBytes: 4 * 1024 * 1024 });
+    expect(remuxInstances[0]!.handlers).toMatchObject({ forwardBufferSeconds: 120, backBufferSeconds: 10, allowAudioConversion: false, rejectDolbyVision: true, splitTracks: true, startupBufferSeconds: 10, rangeRequestBytes: 4 * 1024 * 1024, maxRangeRequestBytes: 16 * 1024 * 1024 });
     expect(video.src).not.toBe(url);
     expect(player.getStreamInformation().playbackEngine).toBe("App buffer (MSE)");
     // HLS and unknown containers keep the native path even when opted in.

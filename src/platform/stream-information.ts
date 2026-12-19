@@ -23,6 +23,7 @@ export function streamInformationRows(info: StreamInformation): Array<[string, s
     ["audioBitrate", "Audio bitrate", 1000, " kb/s"], ["audioChannels", "Audio channels", 1, ""],
     ["audioSampleRate", "Audio sample rate", 1000, " kHz"], ["bufferedSeconds", "Buffered ahead", 1, " s"],
     ["appDownloadBitrate", "App download speed", 1_000_000, " Mb/s"], ["sourceAverageBitrate", "Average bitrate", 1_000_000, " Mb/s"],
+    ["appRequestBytes", "App request size", 1_048_576, " MiB"],
     ["decodedFrames", "Total video frames", 1, ""], ["droppedFrames", "Dropped frames", 1, ""],
   ] as const) {
     const value = info[key];
