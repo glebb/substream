@@ -143,6 +143,38 @@ describe("helper handoff session", () => {
     time += SESSION_LIFETIME_MS;
     expect(service.view().active).toBe(false);
     await expect(fetch(`${base}/hello`)).rejects.toThrow();
+    // The page can say why the handoff ended, until the viewer starts or stops one.
+    expect(service.view().expired).toBe(true);
+    await service.start(synthetic);
+    expect(service.view().expired).toBeUndefined();
+  });
+
+  it("frees the place of a TV that stopped asking about its offer, so later attempts are not refused", async () => {
+    let time = 1_000;
+    const { service, base, helperKey } = await open(() => time);
+    const first = await tvJoins(base, helperKey);
+    const second = await tvJoins(base, helperKey);
+    // Both places for this address are taken while the TVs still ask.
+    time += 20_000;
+    expect((await fetch(`${base}/offers/${second.id}`)).status).toBe(200);
+    expect((await post(`${base}/offers`, { publicKey: toBase64(createHandoffKeyPair().publicKey) })).status).toBe(429);
+    // The first TV has now been silent for over half a minute; the second asked recently.
+    time += 15_000;
+    const statuses = Object.fromEntries(service.view().offers.map((offer) => [offer.id, offer.status]));
+    expect(statuses).toEqual({ [first.id]: "gone", [second.id]: "waiting" });
+    expect((await (await fetch(`${base}/offers/${first.id}`)).json() as { status: string }).status).toBe("declined");
+    expect(() => service.approve(first.id)).toThrow(HandoffError);
+    expect((await tvJoins(base, helperKey)).offeredStatus).toBe(201);
+  });
+
+  it("lets the viewer take back an approval when the TV vanished, so another attempt can join", async () => {
+    const { service, base, helperKey } = await open();
+    const lost = await tvJoins(base, helperKey);
+    service.approve(lost.id);
+    expect((await post(`${base}/offers`, { publicKey: toBase64(createHandoffKeyPair().publicKey) })).status).toBe(409);
+    service.decline(lost.id);
+    expect((await (await fetch(`${base}/offers/${lost.id}`)).json() as { status: string }).status).toBe("declined");
+    expect((await tvJoins(base, helperKey)).offeredStatus).toBe(201);
   });
 });
 

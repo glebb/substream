@@ -36,6 +36,7 @@
 <body>
 <main>
   <h1>Substream TV helper</h1>
+  <div id="helper-down" class="notice error" style="display:none;margin:0 0 18px" role="alert">The helper is no longer running, so this page can't do anything. Start it again with <code>npm run tv-helper</code>; it opens a new page.</div>
   <p class="lede">Installs the latest signed Substream release on Samsung TVs on this network, and sends them your playlist address and API keys.</p>
 
   <section>
@@ -47,6 +48,7 @@
       </select>
       <button id="check-release">Check for the latest release</button>
     </div>
+    <div id="release-status" role="status"></div>
     <div id="release" class="muted" style="margin-top:10px"></div>
   </section>
 
@@ -113,9 +115,10 @@ const MESSAGES = {
   "install-running": "An installation is already running on this TV.",
   "no-local-package": "No local package was given to the helper.",
   "unexpected-error": "Something went wrong. Try again.",
+  "helper-stopped": "The helper is no longer running. Start it again with npm run tv-helper.",
 };
 Object.assign(MESSAGES, {
-  "invalid-settings": "Some values are not valid; check the fields named below.",
+  "invalid-settings": "Some values are not valid:",
   "no-settings": "Enter at least one setting to send.",
   "unknown-offer": "That TV is no longer waiting. Start again on the TV.",
   "not-waiting": "That TV is no longer waiting. Start again on the TV.",
@@ -144,11 +147,23 @@ function el(tag, attributes, ...children) {
 }
 
 async function call(path, body) {
-  const response = await fetch(path, body === undefined
-    ? { headers: { "X-Helper-Token": TOKEN } }
-    : { method: "POST", headers: { "X-Helper-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let response;
+  try {
+    response = await fetch(path, body === undefined
+      ? { headers: { "X-Helper-Token": TOKEN } }
+      : { method: "POST", headers: { "X-Helper-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    // No answer at all: the helper was stopped (Ctrl+C) or has exited.
+    $("helper-down").style.display = "";
+    throw new Error("helper-stopped");
+  }
+  $("helper-down").style.display = "none";
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "unexpected-error");
+  if (!response.ok) {
+    const error = new Error(data.error || "unexpected-error");
+    error.invalid = data.invalid;
+    throw error;
+  }
   return data;
 }
 const message = (code) => MESSAGES[code] || MESSAGES["unexpected-error"];
@@ -164,10 +179,15 @@ function renderRelease() {
     box.append(el("div", {}, el("strong", {}, `Substream ${r.version}`), r.prerelease ? " (prerelease)" : "",
       r.publishedAt ? ` · published ${new Date(r.publishedAt).toLocaleDateString()}` : "", " · ",
       el("a", { href: r.pageUrl, target: "_blank", rel: "noopener noreferrer" }, "release notes")));
-    box.append(el("div", {}, "Signed by the Substream maintainer; checked again before installing."));
+    box.append(el("div", {}, "It carries a release signature, which is checked against the maintainer's key before anything is installed."));
   } else {
     box.append(message("no-signed-release"));
     if (choice.skippedUnsigned) box.append(` ${choice.skippedUnsigned} unsigned release(s) were ignored.`);
+    if ($("channel").value === "stable") {
+      // Releases may all be prereleases: say so instead of leaving a dead end.
+      box.append(el("div", { class: "row", style: "margin-top:6px" }, "Substream may only have prereleases so far.",
+        el("button", { onclick: () => { $("channel").value = "prerelease"; checkRelease($("check-release")); } }, "Look for prereleases")));
+    }
   }
   if (state.localPackage) box.append(el("div", { class: "notice" }, "A local development package was given to the helper. It has no release signature; only its author and app ID are checked."));
 }
@@ -182,8 +202,11 @@ function developerModeSteps() {
 }
 
 let drawnTvs = "";
+// Per TV: what the last "Check again" or install request said, shown on that TV's card.
+const tvNotes = {};
+const checking = new Set();
 function renderTvs() {
-  const key = JSON.stringify([state.sdb, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value]);
+  const key = JSON.stringify([state.sdb, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value, tvNotes, [...checking]]);
   if (key === drawnTvs) return;
   drawnTvs = key;
   const sdb = $("sdb");
@@ -209,7 +232,7 @@ function renderTvs() {
     const actions = el("div", { class: "row", style: "margin-top:8px" },
       el("button", { class: "primary", disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release") }, "Install latest release"),
       state.localPackage ? el("button", { disabled: running || !state.sdb || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local") }, "Install local package") : null,
-      el("button", { disabled: running, onclick: () => addTv(tv.ip) }, "Check again"),
+      el("button", { disabled: running || checking.has(tv.ip), onclick: () => checkAgain(tv.ip) }, checking.has(tv.ip) ? "Checking…" : "Check again"),
       el("label", { class: "muted" }, reinstall, " Remove and reinstall (deletes Substream's saved data on this TV)"));
     card.append(actions);
     if (job) {
@@ -219,6 +242,8 @@ function renderTvs() {
           : message(job.error) + (job.errorCode !== undefined && job.error !== "author-or-certificate" ? ` (code ${job.errorCode})` : "");
       card.append(el("div", { class: cls }, text));
     }
+    const note = tvNotes[tv.ip];
+    if (note) card.append(el("div", { class: note.error ? "notice error" : "muted", style: "margin-top:8px", role: "status" }, note.text));
     list.append(card);
   }
 }
@@ -230,15 +255,21 @@ function tvLabel(address) {
 
 let drawnHandoff = "";
 let clearedFor = "";
+// What the last Send, Stop, approve or file load said; shown in the settings section.
+let handoffNote = null;
 function renderHandoff() {
   const box = $("handoff");
   const handoff = state.handoff;
   // Redraw only on change: polling replaces nothing the viewer is about to click.
-  const key = JSON.stringify([handoff, state.tvs.map((tv) => [tv.ip, tv.name]), state.localAddresses]);
+  const key = JSON.stringify([handoff, state.tvs.map((tv) => [tv.ip, tv.name]), state.localAddresses, handoffNote]);
   if (key === drawnHandoff) return;
   drawnHandoff = key;
   box.replaceChildren();
   $("send-settings").textContent = handoff.active ? "Send again with these values" : "Send to TV";
+  if (handoffNote) box.append(el("div", { class: handoffNote.error ? "notice error" : "notice ok", role: "status" }, handoffNote.text));
+  if (handoff.expired && !handoff.active) {
+    box.append(el("div", { class: "notice", role: "status" }, "The ten minutes for this handoff ran out, so the helper stopped waiting and forgot the settings. Nothing was sent. Choose Send to TV to start again."));
+  }
   if (handoff.completed && !handoff.active) {
     const done = handoff.completed;
     // Sent: don't leave the values sitting in this page either (once, so later typing stays).
@@ -255,14 +286,19 @@ function renderHandoff() {
       ? "Port 8797 is in use by another program, so TVs cannot reach the helper. Close it and send again."
       : "The helper could not open its network port. Allow incoming connections for Node.js if the system asks, then send again."));
   }
-  const waiting = el("div", { class: "notice" },
-    el("strong", {}, "Waiting for the TV. "), `Holding: ${fieldNames(handoff.fields)}.`,
-    el("ol", {},
-      el("li", {}, "On the TV, open Substream's playlist setup screen (shown when no playlist is saved)."),
-      el("li", {}, "Choose “Receive settings from computer”. If the TV asks for the computer address, enter ", el("code", {}, state.localAddresses.join(" or ") || "this computer's address"), "."),
-      el("li", {}, "Compare the code on the TV with the one shown here, then choose Send.")),
-    el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: () => post("/api/handoff/stop") }, "Stop and forget the settings")));
-  box.append(waiting);
+  const approved = handoff.offers.find((offer) => offer.status === "approved");
+  const until = handoff.expiresAt ? ` The helper waits until ${new Date(handoff.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, then forgets the settings.` : "";
+  const stop = el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: () => post("/api/handoff/stop") }, "Stop: the helper forgets the settings"));
+  box.append(approved
+    ? el("div", { class: "notice" },
+      el("strong", {}, `Sent to ${tvLabel(approved.address)}. `), "On the TV, check the code once more and choose Save settings.", until, stop)
+    : el("div", { class: "notice" },
+      el("strong", {}, "Waiting for the TV. "), `Holding: ${fieldNames(handoff.fields)}.`, until,
+      el("ol", {},
+        el("li", {}, "On the TV, open Substream's playlist setup screen (shown when no playlist is saved)."),
+        el("li", {}, "Choose “Receive settings from computer”. If the TV asks for the computer address, enter ", el("code", {}, state.localAddresses.join(" or ") || "this computer's address"), "."),
+        el("li", {}, "Compare the code on the TV with the one shown here, then choose Send.")),
+      stop));
   for (const offer of handoff.offers) {
     const card = el("div", { class: "offer" },
       el("div", {}, tvLabel(offer.address), " shows code"),
@@ -271,22 +307,28 @@ function renderHandoff() {
       card.append(el("div", { class: "row" },
         el("button", { class: "primary", onclick: () => post("/api/handoff/approve", { id: offer.id }) }, "Send — the TV shows this code"),
         el("button", { onclick: () => post("/api/handoff/decline", { id: offer.id }) }, "Not this TV")));
+    } else if (offer.status === "approved") {
+      // The TV may have been closed or lost the network after this: give a way on without starting over.
+      card.append(el("div", { class: "muted" }, "Sent. Waiting for Save settings to be chosen on the TV…"),
+        el("div", { class: "row" }, el("button", { onclick: () => post("/api/handoff/decline", { id: offer.id }) }, "The TV shows no Save prompt: let it try again")));
     } else {
-      card.append(el("div", { class: "muted" }, offer.status === "approved" ? "Sent. Waiting for the viewer to choose Save on the TV…"
-        : offer.status === "refused" ? "The TV did not save them. You can try again from the TV."
+      card.append(el("div", { class: "muted" }, offer.status === "refused" ? "The TV did not save them. You can try again from the TV."
+        : offer.status === "gone" ? "The TV stopped waiting before you chose Send. You can try again from the TV."
           : offer.status === "declined" ? "Not sent." : "Saved on the TV."));
     }
     box.append(card);
   }
 }
 
+// Handoff actions: what went wrong is shown in the settings section, beside the button pressed.
 async function post(path, body) {
   try {
     state = await call(path, body || {});
-    render();
+    handoffNote = null;
   } catch (error) {
-    $("scan-status").textContent = message(error.message);
+    handoffNote = { error: true, text: message(error.message) };
   }
+  if (state) render();
 }
 
 function render() {
@@ -294,19 +336,25 @@ function render() {
   renderTvs();
   renderHandoff();
   const anyRunning = state.jobs.some((job) => job.status === "running") || state.handoff.active;
-  if (anyRunning && !pollTimer) pollTimer = setInterval(refresh, 1000);
+  if (anyRunning && !pollTimer) pollTimer = setInterval(() => refresh().catch(() => undefined), 1000);
   if (!anyRunning && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
 async function refresh() {
-  state = await call("/api/state");
+  try {
+    state = await call("/api/state");
+  } catch (error) {
+    // The banner says the helper has stopped; asking every second adds nothing.
+    if (error.message === "helper-stopped" && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    throw error;
+  }
   render();
 }
 
-async function withStatus(button, work) {
+async function withStatus(button, work, status = $("scan-status")) {
   button.disabled = true;
-  $("scan-status").textContent = "";
-  try { await work(); } catch (error) { $("scan-status").textContent = message(error.message); }
+  status.textContent = "";
+  try { await work(); } catch (error) { status.textContent = message(error.message); }
   finally { button.disabled = false; }
 }
 
@@ -315,14 +363,40 @@ async function addTv(ip) {
   render();
 }
 
+// "Check again" on a TV's card: the answer, or the lack of one, is shown on that card.
+async function checkAgain(ip) {
+  checking.add(ip);
+  delete tvNotes[ip];
+  render();
+  try {
+    state = await call("/api/tv", { ip });
+    tvNotes[ip] = { text: `Checked at ${new Date().toLocaleTimeString()}.` };
+  } catch (error) {
+    tvNotes[ip] = { error: true, text: error.message === "no-samsung-tv"
+      ? "The TV did not answer. If it is restarting, wait until its picture is back and check again."
+      : message(error.message) };
+  }
+  checking.delete(ip);
+  render();
+}
+
 async function install(tv, reinstall, source) {
   if (reinstall && !confirm(`Remove Substream from “${tv.name}” first? Its saved playlist, settings, favourites and resume points on the TV are deleted.`)) return;
+  delete tvNotes[tv.ip];
   try {
     await call("/api/install", { ip: tv.ip, reinstall, source, channel: $("channel").value });
     await refresh();
   } catch (error) {
-    $("scan-status").textContent = message(error.message);
+    tvNotes[tv.ip] = { error: true, text: message(error.message) };
+    render();
   }
+}
+
+function checkRelease(button) {
+  return withStatus(button, async () => {
+    state = await call("/api/release", { channel: $("channel").value });
+    render();
+  }, $("release-status"));
 }
 
 $("scan").addEventListener("click", (event) => withStatus(event.target, async () => {
@@ -332,46 +406,36 @@ $("scan").addEventListener("click", (event) => withStatus(event.target, async ()
   render();
 }));
 $("add-ip").addEventListener("click", (event) => withStatus(event.target, () => addTv($("manual-ip").value.trim())));
-$("check-release").addEventListener("click", (event) => withStatus(event.target, async () => {
-  state = await call("/api/release", { channel: $("channel").value });
-  render();
-}));
-$("channel").addEventListener("change", render);
+$("check-release").addEventListener("click", (event) => checkRelease(event.target));
+$("channel").addEventListener("change", () => { $("release-status").textContent = ""; render(); });
 const settingInputs = ["playlistUrl", "openSubtitlesApiKey", "tmdbReadAccessToken", "tmdbApiKey"].map((id) => $(id));
 $("show-values").addEventListener("change", (event) => { for (const input of settingInputs) input.type = event.target.checked ? "text" : "password"; });
 $("settings-file").addEventListener("change", async (event) => {
   const file = event.target.files && event.target.files[0];
   event.target.value = "";
   if (!file) return;
-  const status = $("handoff");
-  drawnHandoff = "";
   try {
     if (file.size > 64 * 1024) throw new Error("too-large");
     const result = await call("/api/settings/parse", { text: await file.text() });
     if (result.error) throw new Error(result.error);
     for (const input of settingInputs) if (result.values[input.id]) input.value = result.values[input.id];
-    status.replaceChildren(el("div", { class: "notice ok" }, `Loaded ${fieldNames(Object.keys(result.values))} from the file.`,
-      result.invalid.length ? ` Not valid: ${fieldNames(result.invalid)}.` : ""));
+    handoffNote = { text: `Loaded ${fieldNames(Object.keys(result.values))} from the file.${result.invalid.length ? ` Not valid: ${fieldNames(result.invalid)}.` : ""}` };
   } catch (error) {
-    status.replaceChildren(el("div", { class: "notice error" }, error.message === "too-large" ? "That file is too large to be a settings file." : message(error.message)));
+    handoffNote = { error: true, text: error.message === "too-large" ? "That file is too large to be a settings file." : message(error.message) };
   }
+  if (state) render();
 });
 $("settings-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const settings = {};
   for (const input of settingInputs) if (input.value.trim()) settings[input.id] = input.value.trim();
   try {
-    const response = await fetch("/api/handoff/start", { method: "POST", headers: { "X-Helper-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      drawnHandoff = ""; $("handoff").replaceChildren(el("div", { class: "notice error" }, message(data.error), data.invalid && data.invalid.length ? ` ${fieldNames(data.invalid)}.` : ""));
-      return;
-    }
-    state = data;
-    render();
-  } catch {
-    drawnHandoff = ""; $("handoff").replaceChildren(el("div", { class: "notice error" }, message("unexpected-error")));
+    state = await call("/api/handoff/start", { settings });
+    handoffNote = null;
+  } catch (error) {
+    handoffNote = { error: true, text: message(error.message) + (error.invalid && error.invalid.length ? ` ${fieldNames(error.invalid)}.` : "") };
   }
+  if (state) render();
 });
 refresh().catch((error) => { $("scan-status").textContent = message(error.message); });
 </script>

@@ -38,7 +38,14 @@ export type HandoffConfirmation = { code: string; helperName: string; fields: Se
 
 export type HandoffOutcome =
   | { status: "saved"; saved: SettingsFileField[]; invalid: SettingsFileField[]; helperName: string }
-  | { status: "no-address" | "not-found" | "declined" | "expired" | "nothing-to-save" | "failed" | "cancelled" };
+  | {
+    /**
+     * `busy`: the helper is already sending to a TV or has too many attempts open.
+     * `expired`: the helper stopped answering (stopped, closed or out of time).
+     * `timed-out`: nobody chose Send on the computer while this TV waited.
+     */
+    status: "no-address" | "not-found" | "busy" | "declined" | "expired" | "timed-out" | "nothing-to-save" | "failed" | "cancelled";
+  };
 
 /** Lets the screen stop a running handoff; old TV browsers have no AbortController. */
 export type HandoffCancel = { cancelled: boolean };
@@ -117,8 +124,12 @@ export async function receiveSettings(options: {
 
   const keys = createHandoffKeyPair();
   const base = baseUrl(helper.address);
-  let offerId: string;
+  let offerId: string | undefined;
   let code: string;
+  // Tells the helper which settings were saved; an empty list also frees this TV's offer there.
+  const report = async (saved: SettingsFileField[], invalid: SettingsFileField[]) => {
+    if (offerId) await sendReceipt(port, `${base}/offers/${offerId}/done`, { saved, invalid }, helperKey, keys);
+  };
   try {
     const offered = await port.request(`${base}/offers`, {
       method: "POST",
@@ -127,6 +138,7 @@ export async function receiveSettings(options: {
     });
     const offer = offered.body && typeof offered.body === "object" ? offered.body as Record<string, unknown> : {};
     const commitment = fromBase64(offer.commitment);
+    if (offered.status === 409 || offered.status === 429) return { status: "busy" };
     if (offered.status !== 201 || typeof offer.id !== "string" || !/^[a-f0-9]{16}$/.test(offer.id) || !commitment) return { status: "failed" };
     offerId = offer.id;
     // Our nonce goes out only after the helper has committed to its own.
@@ -139,21 +151,24 @@ export async function receiveSettings(options: {
     const helperNonce = revealed.status === 200 && revealed.body && typeof revealed.body === "object"
       ? handoffNonceFrom((revealed.body as Record<string, unknown>).nonce)
       : undefined;
-    if (!helperNonce || !commitmentMatches(commitment, helperKey, keys.publicKey, helperNonce)) return { status: "failed" };
+    if (!helperNonce || !commitmentMatches(commitment, helperKey, keys.publicKey, helperNonce)) {
+      await report([], []);
+      return { status: "failed" };
+    }
     code = handoffCode(helperKey, keys.publicKey, tvNonce, helperNonce);
   } catch {
+    // A lost reply: don't leave the offer holding a place on the helper.
+    await report([], []);
     return { status: "failed" };
   }
   onProgress({ phase: "code", code, helperName: helper.hello.name });
-  const report = (saved: SettingsFileField[], invalid: SettingsFileField[]) =>
-    sendReceipt(port, `${base}/offers/${offerId}/done`, { saved, invalid }, helperKey, keys);
 
   const started = now();
   let failures = 0;
   while (!cancel.cancelled) {
     if (now() - started > WAIT_LIMIT_MS) {
       await report([], []);
-      return { status: "expired" };
+      return { status: "timed-out" };
     }
     await wait(POLL_INTERVAL_MS);
     if (cancel.cancelled) break;
@@ -166,7 +181,11 @@ export async function receiveSettings(options: {
     }
     if (!state) {
       // A busy network can drop a poll; give up only after several in a row.
-      if (++failures >= 5) return { status: "failed" };
+      // By then the helper has most likely been stopped or has run out of time.
+      if (++failures >= 5) {
+        await report([], []);
+        return { status: "expired" };
+      }
       continue;
     }
     failures = 0;

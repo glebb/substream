@@ -152,6 +152,50 @@ describe("receiving settings from the TV helper", () => {
     await expect(receiveSettings({ port: helper.port, store: store(), cancel: { cancelled: false }, onProgress: (step) => progress.push(step), confirm: yes, address: HELPER }))
       .resolves.toEqual({ status: "failed" });
     expect(progress).toEqual([{ phase: "searching" }]);
+    // The abandoned offer is given back, so it does not hold a place on the helper.
+    expect(helper.done).toEqual([{ saved: [], invalid: [] }]);
+  });
+
+  it("says the helper is busy when it refuses the offer, instead of a generic failure", async () => {
+    for (const status of [409, 429]) {
+      const helper = fakeHelper();
+      const port: SettingsHandoffPort = {
+        localIpv4: helper.port.localIpv4,
+        request: async (url, init) => url.endsWith("/offers") ? { status, body: { error: "busy" } } : helper.port.request(url, init),
+      };
+      await expect(receiveSettings({ port, store: store(), cancel: { cancelled: false }, onProgress: () => undefined, confirm: yes, address: HELPER }))
+        .resolves.toEqual({ status: "busy" });
+    }
+  });
+
+  it("reports that the helper stopped when it no longer answers, and tells the viewer apart from its own time limit", async () => {
+    vi.useFakeTimers();
+    try {
+      // The helper is stopped while the TV shows its code: every later request fails.
+      const helper = fakeHelper();
+      let stopped = false;
+      const port: SettingsHandoffPort = {
+        localIpv4: helper.port.localIpv4,
+        request: async (url, init) => {
+          if (stopped) throw new Error("network");
+          return helper.port.request(url, init);
+        },
+      };
+      const store_ = store();
+      const lost = receiveSettings({ port, store: store_, cancel: { cancelled: false }, onProgress: (step) => { if (step.phase === "code") stopped = true; }, confirm: yes, address: HELPER });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(lost).resolves.toEqual({ status: "expired" });
+      expect(store_.savePlaylistUrl).not.toHaveBeenCalled();
+
+      // The helper keeps waiting, but nobody chooses Send: the TV gives up by itself and frees its offer.
+      const waiting = fakeHelper();
+      const slow = receiveSettings({ port: waiting.port, store: store(), cancel: { cancelled: false }, onProgress: () => undefined, confirm: yes, address: HELPER });
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      await expect(slow).resolves.toEqual({ status: "timed-out" });
+      expect(waiting.done).toEqual([{ saved: [], invalid: [] }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects values that typed entry would reject, and reports them by name", async () => {

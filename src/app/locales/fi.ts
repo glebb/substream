@@ -677,6 +677,8 @@ export const fi: Record<keyof typeof en, string> = {
   "Save only if the TV helper on your computer showed this same code. Saving replaces the settings already on this TV.": "Tallenna vain, jos tietokoneesi TV-apuohjelma näytti saman koodin. Tallennus korvaa tässä TV:ssä jo olevat asetukset.",
   "The settings were not sent. Choose Send on the computer only when both codes match.": "Asetuksia ei lähetetty. Valitse tietokoneella Lähetä vain, kun koodit täsmäävät.",
   "The helper stopped waiting. Start again on the computer and on this TV.": "Apuohjelma lopetti odottamisen. Aloita uudelleen tietokoneella ja tässä TV:ssä.",
+  "Nobody chose Send on the computer in time. Choose Receive settings from computer to try again.": "Kukaan ei valinnut tietokoneella Lähetä ajoissa. Yritä uudelleen valitsemalla Vastaanota asetukset tietokoneelta.",
+  "The helper is busy with another TV or with earlier attempts. On the computer, choose Stop, then Send to TV again.": "Apuohjelma on varattu toiselle TV:lle tai aiemmille yrityksille. Valitse tietokoneella Lopeta ja sitten uudelleen Lähetä TV:hen.",
   "The computer sent no settings Substream can save.": "Tietokone ei lähettänyt asetuksia, jotka Substream voi tallentaa.",
   "Receiving the settings failed. Try again.": "Asetusten vastaanotto epäonnistui. Yritä uudelleen.",
   "playlist address": "soittolistan osoite",

@@ -674,6 +674,8 @@ export const en = {
   "Save only if the TV helper on your computer showed this same code. Saving replaces the settings already on this TV.": "Save only if the TV helper on your computer showed this same code. Saving replaces the settings already on this TV.",
   "The settings were not sent. Choose Send on the computer only when both codes match.": "The settings were not sent. Choose Send on the computer only when both codes match.",
   "The helper stopped waiting. Start again on the computer and on this TV.": "The helper stopped waiting. Start again on the computer and on this TV.",
+  "Nobody chose Send on the computer in time. Choose Receive settings from computer to try again.": "Nobody chose Send on the computer in time. Choose Receive settings from computer to try again.",
+  "The helper is busy with another TV or with earlier attempts. On the computer, choose Stop, then Send to TV again.": "The helper is busy with another TV or with earlier attempts. On the computer, choose Stop, then Send to TV again.",
   "The computer sent no settings Substream can save.": "The computer sent no settings Substream can save.",
   "Receiving the settings failed. Try again.": "Receiving the settings failed. Try again.",
   "playlist address": "playlist address",

@@ -140,6 +140,8 @@ export function App() {
   const handoffRun = useRef<HandoffCancel | null>(null);
   const handoffSaveRef = useRef<HTMLButtonElement | null>(null);
   const handoffDecision = useRef<((accepted: boolean) => void) | null>(null);
+  /** The receive panel just closed: focus goes back to its button, not to the first field. */
+  const handoffFocusPending = useRef(false);
   // The receive panel shows progress, the code to compare and setting names, never the received values.
   const [handoff, setHandoff] = useState<HandoffProgress | ({ phase: "confirm" } & HandoffConfirmation) | { phase: "address"; message: string } | null>(null);
   const [handoffAddress, setHandoffAddress] = useState("");
@@ -240,7 +242,8 @@ export function App() {
       }),
       ...(address !== undefined ? { address } : {}),
     }).catch((): HandoffOutcome => ({ status: "failed" }));
-    handoffRun.current = null;
+    // A run the viewer cancelled may finish after a newer one started: leave that one's handle alone.
+    if (handoffRun.current === run) handoffRun.current = null;
     if (outcome.status === "cancelled") return;
     if (outcome.status === "no-address" || outcome.status === "not-found") {
       setHandoff({ phase: "address", message: translate(outcome.status === "no-address"
@@ -249,6 +252,7 @@ export function App() {
       return;
     }
     setHandoff(null);
+    handoffFocusPending.current = outcome.status !== "saved";
     setTimeout(() => handoffRef.current?.focus(), 0);
     if (outcome.status === "saved") {
       const names = (fields: Parameters<typeof settingNames>[0]) => settingNames(fields, (text) => translate(text, language));
@@ -270,6 +274,8 @@ export function App() {
     }
     setImportMessage(translate(outcome.status === "declined" ? "The settings were not sent. Choose Send on the computer only when both codes match."
       : outcome.status === "expired" ? "The helper stopped waiting. Start again on the computer and on this TV."
+        : outcome.status === "timed-out" ? "Nobody chose Send on the computer in time. Choose Receive settings from computer to try again."
+          : outcome.status === "busy" ? "The helper is busy with another TV or with earlier attempts. On the computer, choose Stop, then Send to TV again."
         : outcome.status === "nothing-to-save" ? "The computer sent no settings Substream can save."
           : "Receiving the settings failed. Try again.", language));
   };
@@ -283,12 +289,14 @@ export function App() {
     if (handoffRun.current) handoffRun.current.cancelled = true;
     handoffRun.current = null;
     setHandoff(null);
+    handoffFocusPending.current = true;
     setTimeout(() => handoffRef.current?.focus(), 0);
   };
   const handoffPhase = handoff?.phase;
   useEffect(() => {
     if (handoffPhase === "address") handoffAddressRef.current?.focus();
-    else if (handoffPhase === "confirm") handoffSaveRef.current?.focus();
+    // Also for the save prompt: it can appear unasked a moment after the code,
+    // so a press meant for Cancel must not land on Save.
     else if (handoffPhase) handoffCancelRef.current?.focus();
   }, [handoffPhase]);
   const cancelPlaylistSetup = () => {
@@ -378,7 +386,12 @@ export function App() {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    if (!isTouchProfile) window.requestAnimationFrame(() => (playlistSetupOpen ? (localHomeActionRef.current ?? playlistInputRef.current) : cardRefs.current[homeFocus])?.focus());
+    if (!isTouchProfile) window.requestAnimationFrame(() => {
+      const backFromHandoff = handoffFocusPending.current && playlistSetupOpen && !handoff;
+      handoffFocusPending.current = false;
+      if (backFromHandoff && handoffRef.current) handoffRef.current.focus();
+      else (playlistSetupOpen ? (localHomeActionRef.current ?? playlistInputRef.current) : cardRefs.current[homeFocus])?.focus();
+    });
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [homeFocus, playlistSaved, playlistSetupOpen, route, supportsLocalMediaPicker, runtime, handoff]);
   const backToHome = (focus: number) => { setHomeFocus(focus); setRoute("home"); };
