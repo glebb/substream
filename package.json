@@ -41,7 +41,7 @@
     "deploy": "node --env-file-if-exists=.env scripts/deploy.mjs",
     "package:tizen": "node scripts/tizen.mjs package",
     "package:tizen:personal": "node scripts/tizen.mjs package --personal",
-    "release:tizen": "node scripts/tizen.mjs release",
+    "release": "node scripts/release.mjs",
     "inspect:m3u": "node --env-file=.env scripts/inspect-m3u.ts",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -61,6 +61,7 @@
     "@types/node": "^24.3.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-legacy": "^7.2.1",
     "esbuild": "0.28.2",
     "fake-indexeddb": "^6.2.2",
@@ -81,6 +82,7 @@
     "mediabunny": "1.61.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "ssh2": "1.17.0",
     "tweetnacl": "1.0.3",
     "vite": "^7.3.6"
   }

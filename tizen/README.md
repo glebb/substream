@@ -142,10 +142,10 @@ Deploy builds and signs the personal package, then installs and launches it on t
 ### Publishing a release
 
 ```sh
-npm run release:tizen
+npm run release
 ```
 
-It refuses uncommitted changes or an unpushed commit, builds and checks the clean package as above, then creates the GitHub prerelease `v<package.json version>` at the current commit with `Substream.wgt` and `SHA256SUMS`. Raise `version` in `package.json` for each release; an existing release is never replaced. It needs the GitHub CLI (`gh`) signed in with permission to create releases.
+It refuses uncommitted changes or an unpushed commit, builds and checks the clean package as above, the clean LG `Substream.ipk` (see [LG setup](../webos/README.md)) and the standalone TV helper, then creates the GitHub prerelease `v<package.json version>` at the current commit with all of them, `SHA256SUMS` and its signature `SHA256SUMS.sig`. It needs Tizen Studio's CLI, LG's `ares-package` and the release signing key. Raise `version` in `package.json` for each release; an existing release is never replaced. It needs the GitHub CLI (`gh`) signed in with permission to create releases.
 
 ## Import settings from a USB drive
 

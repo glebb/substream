@@ -60,7 +60,10 @@ identifiers; the TV resolves those identifiers against its own saved playlist.
 LG live subtitle relay remains disabled. Network or codec failures do not
 authorize forwarding credentials through a server.
 
-The clean LG package ignores `.env` defaults. Explicit personal LG commands
+The clean LG package (`npm run package:webos`, also published in each release
+as `Substream.ipk`) ignores `.env` defaults, and its packaging fails if any
+value of the private `.env` / `.env.live-relay` settings appears in the
+package, reporting only the setting's name. Explicit personal LG commands
 may embed operator-provided playlist/OpenSubtitles/TMDb defaults under the
 existing private-personal-build allowance above. Those `.ipk` files contain
 recoverable credentials: keep their output directories ignored and do not
@@ -111,7 +114,7 @@ typed entry; the import performs no network request, and its status messages
 name settings, never values. The file is plain text the user created and
 remains readable to anyone holding the drive.
 
-Samsung TVs can also receive these settings from the Substream TV helper
+Samsung and LG TVs can also receive these settings from the Substream TV helper
 (`services/tv-helper`), a program the user runs on their own computer. This is
 a transfer between the user's own devices on their local network, like the USB
 drive, and not a Substream service: no hosted, companion or relay service takes

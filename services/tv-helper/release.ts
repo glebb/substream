@@ -4,10 +4,11 @@
  *
  * 1. SHA256SUMS.sig is the maintainer's Ed25519 signature over the tag and
  *    SHA256SUMS, checked against the pinned key (who published it).
- * 2. Substream.wgt matches its line in SHA256SUMS (that it is intact).
- * 3. The package declares Substream's app ID and the tag's version, and its
- *    author certificate is the pinned community author (that the TV will
- *    accept it as an update).
+ * 2. The TV's package (Substream.wgt for Samsung, Substream.ipk for LG)
+ *    matches its line in SHA256SUMS (that it is intact).
+ * 3. The package declares Substream's app ID and the tag's version. A Samsung
+ *    package's author certificate must be the pinned community author (that
+ *    the TV will accept it as an update); LG packages carry no signature.
  *
  * Only a package that passes all three is written to the cache.
  */
@@ -17,9 +18,15 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { verifyReleaseSignature } from "../../scripts/release-signing.mjs";
-import { AUTHOR_CERTIFICATE_SHA256, RELEASE_PUBLIC_KEYS, RELEASE_REPOSITORY, SUBSTREAM_APP_ID } from "./pins.ts";
+import { readIpkAppinfo } from "../../scripts/webos.mjs";
+import { AUTHOR_CERTIFICATE_SHA256, RELEASE_PUBLIC_KEYS, RELEASE_REPOSITORY, SUBSTREAM_APP_ID, WEBOS_APP_ID } from "./pins.ts";
 
-export const PACKAGE_ASSET = "Substream.wgt";
+/** The TV systems the helper installs on. */
+export type TvPlatform = "tizen" | "webos";
+export const TV_PLATFORMS: readonly TvPlatform[] = ["tizen", "webos"];
+/** The release file each TV system installs. */
+export const PACKAGE_ASSETS: Record<TvPlatform, string> = { tizen: "Substream.wgt", webos: "Substream.ipk" };
+export const PACKAGE_ASSET = PACKAGE_ASSETS.tizen;
 export const SUMS_ASSET = "SHA256SUMS";
 export const SIGNATURE_ASSET = "SHA256SUMS.sig";
 
@@ -30,17 +37,20 @@ const TAG_PATTERN = /^v(\d+\.\d+\.\d+)$/;
 export type ReleaseChannel = "stable" | "prerelease";
 export type ReleaseAsset = { name: string; size: number; url: string };
 export type ReleaseCandidate = {
+  platform: TvPlatform;
   tag: string;
   version: string;
   name: string;
   publishedAt: string;
   prerelease: boolean;
   pageUrl: string;
-  assets: { wgt: ReleaseAsset; sums: ReleaseAsset; signature: ReleaseAsset };
+  assets: { package: ReleaseAsset; sums: ReleaseAsset; signature: ReleaseAsset };
 };
 export type ReleaseChoice =
   | { status: "found"; release: ReleaseCandidate; skippedUnsigned: number }
   | { status: "none"; skippedUnsigned: number };
+/** The newest release for each TV system: an older release may be the newest with an LG package. */
+export type ReleaseChoices = Record<TvPlatform, ReleaseChoice>;
 
 export type VerificationFailure =
   | "signature-invalid-tag" | "signature-malformed-signature" | "signature-tag-mismatch" | "signature-unknown-key" | "signature-bad-signature"
@@ -48,7 +58,7 @@ export type VerificationFailure =
   | "app-id-mismatch" | "version-mismatch";
 export type VerificationResult = { ok: true; version: string; appId: string } | { ok: false; reason: VerificationFailure };
 
-export type FetchLike = (url: string, init?: { headers?: Record<string, string>; redirect?: "follow"; signal?: AbortSignal }) => Promise<Response>;
+export type FetchLike = (url: string, init?: { headers?: Record<string, string>; redirect?: "follow" | "manual"; signal?: AbortSignal }) => Promise<Response>;
 
 const assetUrlPrefix = `https://github.com/${RELEASE_REPOSITORY}/releases/download/`;
 
@@ -71,11 +81,12 @@ function readAsset(assets: unknown[], name: string, tag: string): ReleaseAsset |
 }
 
 /**
- * Picks the newest release for a channel from the GitHub API's release list.
- * Drafts, tags that are not vMAJOR.MINOR.PATCH and releases without all three
- * assets are skipped; unsigned ones are counted so the UI can say why.
+ * Picks the newest release for a channel and TV system from the GitHub API's
+ * release list. Drafts, tags that are not vMAJOR.MINOR.PATCH and releases
+ * without the system's package, SHA256SUMS and its signature are skipped;
+ * unsigned ones are counted so the UI can say why.
  */
-export function chooseRelease(releases: unknown, channel: ReleaseChannel): ReleaseChoice {
+export function chooseRelease(releases: unknown, channel: ReleaseChannel, platform: TvPlatform = "tizen"): ReleaseChoice {
   let skippedUnsigned = 0;
   const candidates: ReleaseCandidate[] = [];
   for (const raw of Array.isArray(releases) ? releases : []) {
@@ -87,9 +98,9 @@ export function chooseRelease(releases: unknown, channel: ReleaseChannel): Relea
     const prerelease = release.prerelease === true;
     if (prerelease && channel === "stable") continue;
     const assets = Array.isArray(release.assets) ? release.assets : [];
-    const wgt = readAsset(assets, PACKAGE_ASSET, tag);
+    const packageAsset = readAsset(assets, PACKAGE_ASSETS[platform], tag);
     const sums = readAsset(assets, SUMS_ASSET, tag);
-    if (!wgt || !sums) continue;
+    if (!packageAsset || !sums) continue;
     const signature = readAsset(assets, SIGNATURE_ASSET, tag);
     if (!signature) {
       skippedUnsigned += 1;
@@ -97,13 +108,14 @@ export function chooseRelease(releases: unknown, channel: ReleaseChannel): Relea
     }
     const publishedAt = typeof release.published_at === "string" ? release.published_at : "";
     candidates.push({
+      platform,
       tag,
       version: match[1] ?? "",
       name: typeof release.name === "string" && release.name ? release.name : tag,
       publishedAt,
       prerelease,
       pageUrl: `https://github.com/${RELEASE_REPOSITORY}/releases/tag/${encodeURIComponent(tag)}`,
-      assets: { wgt, sums, signature },
+      assets: { package: packageAsset, sums, signature },
     });
   }
   candidates.sort((a, b) => compareVersions(b.version, a.version) || b.publishedAt.localeCompare(a.publishedAt));
@@ -133,7 +145,7 @@ export class ReleaseError extends Error {
   }
 }
 
-export async function fetchLatestRelease(channel: ReleaseChannel, fetchImpl: FetchLike = fetch): Promise<ReleaseChoice> {
+export async function fetchLatestRelease(channel: ReleaseChannel, fetchImpl: FetchLike = fetch): Promise<ReleaseChoices> {
   let response: Response;
   try {
     response = await fetchImpl(`https://api.github.com/repos/${RELEASE_REPOSITORY}/releases?per_page=30`, {
@@ -145,7 +157,8 @@ export async function fetchLatestRelease(channel: ReleaseChannel, fetchImpl: Fet
   }
   if (response.status === 403 || response.status === 429) throw new ReleaseError("github-rate-limited");
   if (!response.ok) throw new ReleaseError("github-unavailable");
-  return chooseRelease(await response.json(), channel);
+  const releases: unknown = await response.json();
+  return { tizen: chooseRelease(releases, channel, "tizen"), webos: chooseRelease(releases, channel, "webos") };
 }
 
 async function download(asset: ReleaseAsset, limit: number, fetchImpl: FetchLike): Promise<Uint8Array> {
@@ -209,9 +222,34 @@ export function inspectPackage(wgt: Uint8Array): { authorFingerprint?: string; a
   return result;
 }
 
-/** Checks the package itself: Substream's app ID and the pinned author. */
-export function verifyPackageContents(wgt: Uint8Array, expectedVersion?: string): VerificationResult {
-  const inspected = inspectPackage(wgt);
+/** What the helper checks inside an LG .ipk: the app ID and version its appinfo.json declares. */
+export function inspectIpk(ipk: Uint8Array): { appId?: string; version?: string } | undefined {
+  let appinfo: Record<string, unknown> | undefined;
+  try {
+    appinfo = readIpkAppinfo(ipk, WEBOS_APP_ID);
+  } catch {
+    return undefined;
+  }
+  if (!appinfo) return {};
+  return {
+    ...(typeof appinfo.id === "string" ? { appId: appinfo.id } : {}),
+    ...(typeof appinfo.version === "string" ? { version: appinfo.version } : {}),
+  };
+}
+
+/**
+ * Checks the package itself: Substream's app ID and version, and for Samsung
+ * the pinned author.
+ */
+export function verifyPackageContents(bytes: Uint8Array, expectedVersion?: string, platform: TvPlatform = "tizen"): VerificationResult {
+  if (platform === "webos") {
+    const inspected = inspectIpk(bytes);
+    if (!inspected) return { ok: false, reason: "not-a-package" };
+    if (inspected.appId !== WEBOS_APP_ID) return { ok: false, reason: "app-id-mismatch" };
+    if (!inspected.version || (expectedVersion !== undefined && inspected.version !== expectedVersion)) return { ok: false, reason: "version-mismatch" };
+    return { ok: true, version: inspected.version, appId: inspected.appId };
+  }
+  const inspected = inspectPackage(bytes);
   if (!inspected) return { ok: false, reason: "not-a-package" };
   if (!inspected.authorFingerprint) return { ok: false, reason: "author-missing" };
   if (inspected.authorFingerprint !== AUTHOR_CERTIFICATE_SHA256) return { ok: false, reason: "author-mismatch" };
@@ -222,7 +260,9 @@ export function verifyPackageContents(wgt: Uint8Array, expectedVersion?: string)
 
 export function verifyReleaseFiles(options: {
   tag: string;
-  wgt: Uint8Array;
+  /** The TV's package: Substream.wgt, or Substream.ipk for webos. */
+  file: Uint8Array;
+  platform?: TvPlatform;
   sums: Uint8Array;
   signatureText: string;
   publicKeys?: readonly string[];
@@ -234,10 +274,11 @@ export function verifyReleaseFiles(options: {
     publicKeys: options.publicKeys ?? RELEASE_PUBLIC_KEYS,
   });
   if (!signature.ok) return { ok: false, reason: `signature-${signature.reason}` };
-  const expected = checksumFor(strFromU8(options.sums), PACKAGE_ASSET);
+  const platform = options.platform ?? "tizen";
+  const expected = checksumFor(strFromU8(options.sums), PACKAGE_ASSETS[platform]);
   if (!expected) return { ok: false, reason: "sums-missing-entry" };
-  if (sha256(options.wgt) !== expected) return { ok: false, reason: "checksum-mismatch" };
-  return verifyPackageContents(options.wgt, TAG_PATTERN.exec(options.tag)?.[1]);
+  if (sha256(options.file) !== expected) return { ok: false, reason: "checksum-mismatch" };
+  return verifyPackageContents(options.file, TAG_PATTERN.exec(options.tag)?.[1], platform);
 }
 
 export function defaultCacheDirectory(home = homedir(), platform = process.platform, environment = process.env): string {
@@ -246,7 +287,7 @@ export function defaultCacheDirectory(home = homedir(), platform = process.platf
   return path.join(environment.XDG_CACHE_HOME || path.join(home, ".cache"), "substream", "tv-helper");
 }
 
-export type VerifiedPackage = { file: string; tag: string; version: string; source: "release" | "local" };
+export type VerifiedPackage = { platform: TvPlatform; file: string; tag: string; version: string; source: "release" | "local" };
 
 /**
  * Returns the verified package for a release, downloading it only when the
@@ -259,38 +300,50 @@ export async function obtainRelease(
   const fetchImpl = options.fetchImpl ?? fetch;
   const publicKeys = options.publicKeys ?? RELEASE_PUBLIC_KEYS;
   const directory = path.join(options.cacheDirectory ?? defaultCacheDirectory(), "releases", release.tag);
-  const cached = { wgt: path.join(directory, PACKAGE_ASSET), sums: path.join(directory, SUMS_ASSET), signature: path.join(directory, SIGNATURE_ASSET) };
-  if (existsSync(cached.wgt) && existsSync(cached.sums) && existsSync(cached.signature)) {
+  const platform = release.platform;
+  const cached = { package: path.join(directory, PACKAGE_ASSETS[platform]), sums: path.join(directory, SUMS_ASSET), signature: path.join(directory, SIGNATURE_ASSET) };
+  if (existsSync(cached.package) && existsSync(cached.sums) && existsSync(cached.signature)) {
     const result = verifyReleaseFiles({
       tag: release.tag,
-      wgt: readFileSync(cached.wgt),
+      platform,
+      file: readFileSync(cached.package),
       sums: readFileSync(cached.sums),
       signatureText: readFileSync(cached.signature, "utf8"),
       publicKeys,
     });
-    if (result.ok) return { file: cached.wgt, tag: release.tag, version: result.version, source: "release" };
+    if (result.ok) return { platform, file: cached.package, tag: release.tag, version: result.version, source: "release" };
   }
   const [signature, sums] = await Promise.all([
     download(release.assets.signature, MAX_TEXT_BYTES, fetchImpl),
     download(release.assets.sums, MAX_TEXT_BYTES, fetchImpl),
   ]);
-  const wgt = await download(release.assets.wgt, MAX_PACKAGE_BYTES, fetchImpl);
-  const result = verifyReleaseFiles({ tag: release.tag, wgt, sums, signatureText: strFromU8(signature), publicKeys });
+  const packageBytes = await download(release.assets.package, MAX_PACKAGE_BYTES, fetchImpl);
+  const result = verifyReleaseFiles({ tag: release.tag, platform, file: packageBytes, sums, signatureText: strFromU8(signature), publicKeys });
   if (!result.ok) throw new ReleaseError(result.reason);
   mkdirSync(directory, { recursive: true });
-  for (const [file, bytes] of [[cached.signature, signature], [cached.sums, sums], [cached.wgt, wgt]] as const) {
+  // A release folder holds both systems' packages; SHA256SUMS and its signature are the same for both.
+  for (const [file, bytes] of [[cached.signature, signature], [cached.sums, sums], [cached.package, packageBytes]] as const) {
     writeFileSync(`${file}.partial`, bytes);
     renameSync(`${file}.partial`, file);
   }
-  return { file: cached.wgt, tag: release.tag, version: result.version, source: "release" };
+  return { platform, file: cached.package, tag: release.tag, version: result.version, source: "release" };
+}
+
+/** The TV system a local package is for, by its file name. */
+export function localPackagePlatform(file: string): TvPlatform | undefined {
+  const extension = path.extname(file).toLowerCase();
+  return extension === ".wgt" ? "tizen" : extension === ".ipk" ? "webos" : undefined;
 }
 
 /**
  * A package built on this computer (development): it has no release
- * signature, so only the author, app ID and version are checked.
+ * signature, so only the app ID and version (and a Samsung package's author)
+ * are checked.
  */
 export function useLocalPackage(file: string): VerifiedPackage {
-  const result = verifyPackageContents(readFileSync(file));
+  const platform = localPackagePlatform(file);
+  if (!platform) throw new ReleaseError("not-a-package");
+  const result = verifyPackageContents(readFileSync(file), undefined, platform);
   if (!result.ok) throw new ReleaseError(result.reason);
-  return { file, tag: `local-${result.version}`, version: result.version, source: "local" };
+  return { platform, file, tag: `local-${result.version}`, version: result.version, source: "local" };
 }

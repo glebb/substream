@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { installReadiness, isIpv4, localIpv4Networks, parseTvDescription, sweepAddresses, type TvInfo } from "./discovery.ts";
+import { installReadiness, isIpv4, localIpv4Networks, parseLgDescription, parseSsdpAnswer, parseTvDescription, probeTv, sweepAddresses, type TvInfo } from "./discovery.ts";
 
 describe("TV descriptions", () => {
   const description = {
@@ -18,6 +18,7 @@ describe("TV descriptions", () => {
 
   it("keeps the display facts and Developer Mode state, nothing else", () => {
     expect(parseTvDescription("192.0.2.40", description)).toEqual({
+      platform: "tizen",
       ip: "192.0.2.40",
       name: "[TV] Living room",
       model: "UE55TU7000",
@@ -69,7 +70,7 @@ describe("network addresses", () => {
 });
 
 describe("install readiness", () => {
-  const tv: TvInfo = { ip: "192.0.2.40", name: "TV", model: "", os: "Tizen", developerMode: true, developerIp: "192.0.2.20", sdbReachable: true };
+  const tv: TvInfo = { platform: "tizen", ip: "192.0.2.40", name: "TV", model: "", os: "Tizen", developerMode: true, developerIp: "192.0.2.20", sdbReachable: true };
   it("is ready when Developer Mode trusts this computer and sdb answers", () => {
     expect(installReadiness(tv, ["192.0.2.20"])).toEqual({ ready: true });
   });
@@ -81,5 +82,76 @@ describe("install readiness", () => {
   it("relies on the sdb port when the TV does not report Developer Mode", () => {
     const { developerMode: _mode, developerIp: _ip, ...unreported } = tv;
     expect(installReadiness(unreported, [])).toEqual({ ready: true });
+  });
+});
+
+describe("LG TVs", () => {
+  const description = `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+    <deviceType>urn:schemas-upnp-org:device:Basic:1</deviceType>
+    <friendlyName>[LG] webOS TV &amp; more</friendlyName>
+    <manufacturer>LG Electronics</manufacturer>
+    <modelName>LG Smart TV</modelName>
+    <modelNumber>55UT91006LA</modelNumber>
+    <UDN>uuid:00000000-0000-0000-0000-000000000000</UDN>
+  </device></root>`;
+  const answer = (location: string) => [
+    "HTTP/1.1 200 OK",
+    "CACHE-CONTROL: max-age=1800",
+    `LOCATION: ${location}`,
+    "SERVER: WebOS/4.1.0 UPnP/1.0",
+    "ST: urn:lge-com:service:webos-second-screen:1",
+    "",
+    "",
+  ].join("\r\n");
+
+  it("reads an LG SSDP answer, keeping only a description on the answering device", () => {
+    expect(parseSsdpAnswer(answer("http://192.0.2.50:1734/"), "192.0.2.50")).toEqual({ ip: "192.0.2.50", lg: true, location: "http://192.0.2.50:1734/" });
+    expect(parseSsdpAnswer(answer("http://198.51.100.9/desc.xml"), "192.0.2.50")).toEqual({ ip: "192.0.2.50", lg: true });
+    expect(parseSsdpAnswer(answer("http://user:pass@192.0.2.50/"), "192.0.2.50")).toEqual({ ip: "192.0.2.50", lg: true });
+    expect(parseSsdpAnswer("HTTP/1.1 200 OK\r\nSERVER: MiniUPnPd\r\n\r\n", "192.0.2.1")).toBeUndefined();
+  });
+
+  it("keeps the display facts of an LG description and ignores other makers", () => {
+    expect(parseLgDescription("192.0.2.50", description)).toEqual({ platform: "webos", ip: "192.0.2.50", name: "[LG] webOS TV & more", model: "55UT91006LA", os: "webOS" });
+    expect(parseLgDescription("192.0.2.50", description.replace("LG Electronics", "Other"))).toBeUndefined();
+  });
+
+  it("probes a typed LG address through unicast SSDP and the Developer Mode ports", async () => {
+    const open = new Set([3000, 9922]);
+    const tv = await probeTv("192.0.2.50", async (url) => {
+      if (url.includes(":8001/")) throw new Error("no Samsung");
+      if (url === "http://192.0.2.50:1734/") return new Response(description);
+      return new Response("", { status: 404 });
+    }, {
+      ssdp: async (ip) => [{ ip, lg: true, location: "http://192.0.2.50:1734/" }],
+      portOpen: async (_ip, port) => open.has(port),
+    });
+    expect(tv).toEqual({ platform: "webos", ip: "192.0.2.50", name: "[LG] webOS TV & more", model: "55UT91006LA", os: "webOS", developerMode: true, sdbReachable: false, sshReachable: true, keyServer: false });
+  });
+
+  it("does not follow a description that redirects elsewhere", async () => {
+    const requests: Array<{ url: string; redirect?: string }> = [];
+    const tv = await probeTv("192.0.2.50", async (url, init) => {
+      requests.push({ url, ...(init?.redirect ? { redirect: init.redirect } : {}) });
+      if (url.includes(":8001/")) throw new Error("no Samsung");
+      return new Response(null, { status: 302, headers: { Location: "http://127.0.0.1:8080/admin" } });
+    }, { location: "http://192.0.2.50:1734/", portOpen: async () => false });
+    expect(tv).toBeUndefined();
+    expect(requests).toEqual([{ url: "http://192.0.2.50:1734/", redirect: "manual" }]);
+  });
+
+  it("recognises an LG TV in Developer Mode without a description, and nothing else", async () => {
+    const noFetch = async () => { throw new Error("offline"); };
+    const lg = await probeTv("192.0.2.50", noFetch, { ssdp: async () => [], portOpen: async (_ip, port) => port === 3000 || port === 9922 });
+    expect(lg).toMatchObject({ platform: "webos", name: "LG TV", sshReachable: true });
+    expect(await probeTv("192.0.2.51", noFetch, { ssdp: async () => [], portOpen: async (_ip, port) => port === 9922 })).toBeUndefined();
+  });
+
+  it("needs Developer Mode, and the key server until the helper holds a key", () => {
+    const lgTv: TvInfo = { platform: "webos", ip: "192.0.2.50", name: "LG", model: "", os: "webOS", sdbReachable: false, sshReachable: true, keyServer: false };
+    expect(installReadiness({ ...lgTv, sshReachable: false }, [], { hasKey: true })).toEqual({ ready: false, reason: "lg-developer-mode-off" });
+    expect(installReadiness(lgTv, [])).toEqual({ ready: false, reason: "lg-key-server-off" });
+    expect(installReadiness(lgTv, [], { hasKey: true })).toEqual({ ready: true });
+    expect(installReadiness({ ...lgTv, keyServer: true }, [])).toEqual({ ready: true });
   });
 });

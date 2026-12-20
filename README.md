@@ -38,7 +38,11 @@ The package is signed with a deliberately public [community author](certificates
 
 ## LG webOS TV
 
-Deploy in one command with `npm run deploy <registered-LG-device>`. The command
+Each release also carries `Substream.ipk` for LG webOS TVs, installed through LG's Developer Mode app.
+
+**With the TV helper:** the same `substream-tv-helper` finds LG TVs too. On the TV, install LG's **Developer Mode** app, sign in with a free LG developer account, turn **Dev Mode Status** and **Key Server** on, and type the passphrase the app shows into the helper once. The helper downloads and checks `Substream.ipk`, installs it and can send your settings to the TV. It needs neither Node.js nor LG's CLI. LG removes apps installed this way when the Developer Mode session runs out, so extend it in the Developer Mode app now and then. See the [TV helper](services/tv-helper/README.md#lg-tvs).
+
+For development, deploy in one command with `npm run deploy <registered-LG-device>`. The command
 builds the personal package from `.env`, installs it and launches the app.
 Set `LG_WEBOS_DEVICE` in `.env` to use `npm run deploy` without an argument.
 
@@ -89,7 +93,7 @@ requires user-entered provider, OpenSubtitles and TMDb credentials to remain
 stored on the client. The client sends them directly to their intended APIs;
 Substream hosting and helper services must not collect, proxy or synchronize
 them. The TV helper the user runs on their own computer may hand them to the
-user's own Samsung TV over the local network, sealed end to end, as the policy
+user's own Samsung or LG TV over the local network, sealed end to end, as the policy
 describes. This requirement applies to future changes. Local storage is not a secret
 vault, and HTTP delivery cannot guarantee protection against altered app code.
 
@@ -117,9 +121,9 @@ The hosted web app uses temporary IP-bound access links created from the indepen
 | `npm run package:tizen` | Clean, ready-signed `tizen/packages/Substream.wgt` and `SHA256SUMS` (needs Tizen Studio CLI) |
 | `npm run package:tizen:personal` | Private signed Tizen package with `.env` defaults |
 | `npm run launch:tizen -- TV_IP` | Install and launch the signed Tizen package; `--personal`, `--reinstall` |
-| `npm run release:tizen` | Build the clean Tizen package and the standalone TV helper, and publish them as a GitHub prerelease |
+| `npm run release` | Build the clean Samsung and LG packages and the standalone TV helper, and publish them as a signed GitHub prerelease |
 | `npm run package:tv-helper` | Build the standalone TV helper executables (macOS only) |
-| `npm run build:webos` / `npm run package:webos` | Clean LG payload / installable `.ipk` |
+| `npm run build:webos` / `npm run package:webos` | Clean LG payload / `webos/packages/Substream.ipk` and `SHA256SUMS` (needs LG's CLI) |
 | `npm run build:android:web` | Build and audit clean Android WebView assets |
 | `npm run package:android` | Build assets and create Android debug APK |
 | `npm run package:android:personal` | Private Android debug APK with `.env` defaults |

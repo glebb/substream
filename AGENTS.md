@@ -5,10 +5,11 @@ Samsung Tizen, LG webOS, Android TV and browser IPTV live TV and VOD player. The
 # Commands
 
 - `npm run check`: typecheck and unit tests.
-- `npm run package:webos`: build and audit a clean LG `.ipk`.
+- `npm run package:webos`: build and audit the clean LG `webos/packages/Substream.ipk` with LG's `ares-package`.
 - `npm run package:webos:personal`: private LG package using `.env` defaults.
 - `npm run deploy <registered-LG-device>`: build the personal LG package, install and launch; `npm run deploy` uses `LG_WEBOS_DEVICE` in `.env`. `npm run deploy tizen3|tizen6` builds, signs and installs the personal Tizen package.
-- `npm run package:tizen`: build, sign and audit the clean, ready-signed Tizen `Substream.wgt` with Tizen Studio's `tizen` CLI and the public community author in `certificates/`. `npm run release:tizen` publishes it as a GitHub prerelease; run it only when the user asks.
+- `npm run package:tizen`: build, sign and audit the clean, ready-signed Tizen `Substream.wgt` with Tizen Studio's `tizen` CLI and the public community author in `certificates/`.
+- `npm run release`: build the clean `Substream.wgt`, `Substream.ipk` and the standalone TV helper, sign `SHA256SUMS` and publish them as one GitHub prerelease; run it only when the user asks.
 - `npm run inspect:m3u`: fetch the private playlist configured in `.env` and print a credential-safe summary.
 
 # Safety

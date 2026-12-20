@@ -6,8 +6,11 @@ import { InstallError } from "./install.ts";
 import type { ReleaseCandidate } from "./release.ts";
 import { createHelperServer, type HelperDependencies } from "./server.ts";
 
-const tv: TvInfo = { ip: "192.0.2.40", name: "Living room", model: "UE55", os: "Tizen", developerMode: true, developerIp: "192.0.2.20", sdbReachable: true };
-const release = { tag: "v0.2.0", version: "0.2.0" } as ReleaseCandidate;
+const tv: TvInfo = { platform: "tizen", ip: "192.0.2.40", name: "Living room", model: "UE55", os: "Tizen", developerMode: true, developerIp: "192.0.2.20", sdbReachable: true };
+const release = { platform: "tizen", tag: "v0.2.0", version: "0.2.0" } as ReleaseCandidate;
+const lgRelease = { platform: "webos", tag: "v0.2.0", version: "0.2.0" } as ReleaseCandidate;
+const lgTv: TvInfo = { platform: "webos", ip: "192.0.2.50", name: "Bedroom", model: "55UT91006LA", os: "webOS", developerMode: true, sdbReachable: false, sshReachable: true, keyServer: true };
+const found = (candidate: ReleaseCandidate) => ({ status: "found" as const, release: candidate, skippedUnsigned: 0 });
 const servers: Array<{ close: () => void }> = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
@@ -15,18 +18,25 @@ afterEach(() => {
 
 async function start(dependencies: Partial<HelperDependencies> = {}) {
   const installs: Array<{ ip: string; file: string; reinstall: boolean }> = [];
+  const lgInstalls: Array<{ ip: string; file: string; passphrase?: string }> = [];
   const helper = createHelperServer({
     token: "test-token",
     dependencies: {
       discover: async () => [tv],
       probe: async (ip) => (ip === tv.ip ? tv : undefined),
-      latestRelease: async () => ({ status: "found", release, skippedUnsigned: 0 }),
-      obtain: async () => ({ file: "/cache/releases/v0.2.0/Substream.wgt", tag: "v0.2.0", version: "0.2.0", source: "release" }),
+      latestRelease: async () => ({ tizen: found(release), webos: found(lgRelease) }),
+      obtain: async (candidate) => ({ platform: candidate.platform, file: `/cache/releases/v0.2.0/Substream.${candidate.platform === "webos" ? "ipk" : "wgt"}`, tag: "v0.2.0", version: "0.2.0", source: "release" }),
       install: async (options) => {
         installs.push({ ip: options.ip, file: options.file, reinstall: options.reinstall });
         options.onStep?.("install");
         return { launched: true, output: "" };
       },
+      installWebos: async (options) => {
+        lgInstalls.push({ ip: options.ip, file: options.file, ...(options.passphrase ? { passphrase: options.passphrase } : {}) });
+        options.onStep?.("install");
+        return { launched: true };
+      },
+      hasLgKey: () => false,
       sdbPath: () => "/sdk/sdb",
       sdbDownloadable: () => true,
       ensureSdb: async () => "/sdk/sdb",
@@ -54,7 +64,7 @@ async function start(dependencies: Partial<HelperDependencies> = {}) {
       if (options.body !== undefined) req.write(typeof options.body === "string" ? options.body : JSON.stringify(options.body));
       req.end();
     });
-  return { call, installs, jobs: helper.jobs, port };
+  return { call, installs, lgInstalls, jobs: helper.jobs, port };
 }
 
 async function settle(jobs: Map<string, { status: string }>) {
@@ -94,7 +104,7 @@ describe("helper workflow", () => {
     const { call, installs, jobs } = await start();
     const scanned = await call("/api/scan", { body: { sweep: false } });
     expect(scanned.body.tvs).toEqual([{ ...tv, readiness: { ready: true } }]);
-    expect((await call("/api/release", { body: { channel: "stable" } })).body.releases.stable.status).toBe("found");
+    expect((await call("/api/release", { body: { channel: "stable" } })).body.releases.stable.tizen.status).toBe("found");
     const started = await call("/api/install", { body: { ip: tv.ip, channel: "stable", reinstall: false } });
     expect(started.status).toBe(202);
     await settle(jobs);
@@ -105,7 +115,7 @@ describe("helper workflow", () => {
   it("installs only on a TV it has found, and adds one by address", async () => {
     const { call } = await start();
     expect((await call("/api/install", { body: { ip: tv.ip } })).status).toBe(400);
-    expect((await call("/api/tv", { body: { ip: "192.0.2.99" } })).body).toEqual({ error: "no-samsung-tv" });
+    expect((await call("/api/tv", { body: { ip: "192.0.2.99" } })).body).toEqual({ error: "no-tv" });
     expect((await call("/api/tv", { body: { ip: "http://192.0.2.40" } })).body).toEqual({ error: "invalid-address" });
     expect((await call("/api/tv", { body: { ip: tv.ip } })).body.tvs).toHaveLength(1);
   });
@@ -129,11 +139,45 @@ describe("helper workflow", () => {
   });
 
   it("says when no signed release exists", async () => {
-    const { call, jobs } = await start({ latestRelease: async () => ({ status: "none", skippedUnsigned: 1 }) });
+    const { call, jobs } = await start({ latestRelease: async () => ({ tizen: { status: "none", skippedUnsigned: 1 }, webos: { status: "none", skippedUnsigned: 1 } }) });
     await call("/api/scan", { body: {} });
     await call("/api/install", { body: { ip: tv.ip } });
     await settle(jobs);
     expect((await call("/api/state")).body.jobs[0]).toMatchObject({ status: "failed", error: "no-signed-release" });
+  });
+
+  it("installs the LG package on an LG TV with the Developer Mode passphrase, never echoing it", async () => {
+    const { call, installs, lgInstalls, jobs } = await start({ discover: async () => [tv, lgTv] });
+    const scanned = await call("/api/scan", { body: {} });
+    expect(scanned.body.tvs.find((item: TvInfo) => item.ip === lgTv.ip)).toMatchObject({ platform: "webos", hasKey: false, readiness: { ready: true } });
+    await call("/api/install", { body: { ip: lgTv.ip, channel: "stable", passphrase: " A1B2C3 ", reinstall: true } });
+    await settle(jobs);
+    expect(lgInstalls).toEqual([{ ip: lgTv.ip, file: "/cache/releases/v0.2.0/Substream.ipk", passphrase: "A1B2C3" }]);
+    expect(installs).toEqual([]);
+    const state = await call("/api/state");
+    expect(state.body.jobs[0]).toMatchObject({ ip: lgTv.ip, status: "done", launched: true });
+    expect(JSON.stringify(state.body)).not.toContain("A1B2C3");
+  });
+
+  it("says when no release carries an LG package, and asks for the key server when it is off", async () => {
+    const { call, jobs } = await start({
+      discover: async () => [{ ...lgTv, keyServer: false }],
+      latestRelease: async () => ({ tizen: found(release), webos: { status: "none", skippedUnsigned: 0 } }),
+    });
+    const scanned = await call("/api/scan", { body: {} });
+    expect(scanned.body.tvs[0].readiness).toEqual({ ready: false, reason: "lg-key-server-off" });
+    await call("/api/install", { body: { ip: lgTv.ip } });
+    await settle(jobs);
+    expect((await call("/api/state")).body.jobs[0]).toMatchObject({ status: "failed", error: "no-signed-release-lg" });
+  });
+
+  it("reports LG installer failures by code", async () => {
+    const { WebosInstallError } = await import("./webos-install.ts");
+    const { call, jobs } = await start({ discover: async () => [lgTv], installWebos: async () => { throw new WebosInstallError("lg-install-failed", "FAILED_IPKG_INSTALL"); } });
+    await call("/api/scan", { body: {} });
+    await call("/api/install", { body: { ip: lgTv.ip, passphrase: "A1B2C3" } });
+    await settle(jobs);
+    expect((await call("/api/state")).body.jobs[0]).toMatchObject({ status: "failed", error: "lg-install-failed", detail: "FAILED_IPKG_INSTALL" });
   });
 
   it("offers a local package only when one was given", async () => {

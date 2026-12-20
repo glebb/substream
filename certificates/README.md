@@ -57,8 +57,8 @@ If a TV rejects the package, keep the full installer output and check this certi
 
 The author key above is public, and `SHA256SUMS` is published in the same release as the package, so neither shows who published a download. Each release therefore also carries `SHA256SUMS.sig`: an Ed25519 signature by the maintainer over the release tag and `SHA256SUMS`. `substream-release-signing.pub` in this folder pins the public key. Unlike the author key, the **private key is secret**: it is kept outside the repository, by default at `~/.config/substream/release-signing/ed25519-private.pem` (override with `SUBSTREAM_RELEASE_KEY`). Back it up offline.
 
-- `npm run release:tizen` refuses to build a release without the key, signs `SHA256SUMS` for the release tag, checks the result against the pinned public key and uploads `SHA256SUMS.sig` with the package.
-- Check a downloaded release with `node scripts/release-signing.mjs verify SHA256SUMS --tag vX.Y.Z` (with `SHA256SUMS.sig` beside it), then compare `Substream.wgt` with `SHA256SUMS`.
+- `npm run release` refuses to build a release without the key, signs `SHA256SUMS` (which lists `Substream.wgt`, `Substream.ipk` and the TV helper downloads) for the release tag, checks the result against the pinned public key and uploads `SHA256SUMS.sig` with the packages.
+- Check a downloaded release with `node scripts/release-signing.mjs verify SHA256SUMS --tag vX.Y.Z` (with `SHA256SUMS.sig` beside it), then compare `Substream.wgt` or `Substream.ipk` with `SHA256SUMS`.
 - Installers, such as the [TV helper](../services/tv-helper/README.md), must verify this signature and refuse a release without one. The tag is part of the signed message, so an older signed release cannot be passed off under a newer tag.
 - `node scripts/release-signing.mjs keygen` creates a key once. It refuses to replace an existing private key. Replacing the pinned public key means older installers no longer accept new releases; add a new key alongside the old one deliberately instead.
 

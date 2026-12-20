@@ -3,9 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { auditIpkArchive, createWebosBuildEnvironment, createWebosCliEnvironment, listIpkDataEntries, readWebosManifest, webosModeConflict } from "./webos.mjs";
+import { auditIpkArchive, createWebosBuildEnvironment, createWebosCliEnvironment, inspectBuiltIpk, listIpkDataEntries, readIpkAppinfo, readWebosManifest, stampAppinfoVersion, webosModeConflict } from "./webos.mjs";
+import { substreamIpk, syntheticIpk } from "./synthetic-ipk.ts";
 import { createWebosPackageDefaults } from "./webos-config.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,38 +15,6 @@ function tempDir() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "webos-package-test-"));
   temporaryDirs.push(dir);
   return dir;
-}
-
-function syntheticIpk(entries) {
-  const tarBlocks = [];
-  for (const name of entries) {
-    const content = Buffer.from("synthetic fixture");
-    const header = Buffer.alloc(512);
-    header.write(name, 0, 100, "utf8");
-    header.write("0000644\0", 100, 8, "ascii");
-    header.write("0000000\0", 108, 8, "ascii");
-    header.write("0000000\0", 116, 8, "ascii");
-    header.write(`${content.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
-    header.write("00000000000\0", 136, 12, "ascii");
-    header[156] = 48;
-    header.write("ustar\0", 257, 6, "ascii");
-    header.write("00", 263, 2, "ascii");
-    let checksum = 0;
-    for (const byte of header) checksum += byte;
-    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
-    tarBlocks.push(header, content, Buffer.alloc((512 - (content.length % 512)) % 512));
-  }
-  const tar = Buffer.concat([...tarBlocks, Buffer.alloc(1024)]);
-  const dataMember = gzipSync(tar);
-  const arHeader = Buffer.alloc(60, 32);
-  arHeader.write("data.tar.gz/", 0, "ascii");
-  arHeader.write("0", 16, 12, "ascii");
-  arHeader.write("0", 28, 6, "ascii");
-  arHeader.write("0", 34, 6, "ascii");
-  arHeader.write("100644", 40, 8, "ascii");
-  arHeader.write(String(dataMember.length).padEnd(10, " "), 48, 10, "ascii");
-  arHeader.write("`\n", 58, 2, "ascii");
-  return Buffer.concat([Buffer.from("!<arch>\n"), arHeader, dataMember, dataMember.length % 2 ? Buffer.from("\n") : Buffer.alloc(0)]);
 }
 
 afterEach(() => {
@@ -183,5 +151,23 @@ describe("LG webOS package boundary", () => {
     for (const privateRecord of [".env", ".env.production", ".local/deployment/device.json", "assets/.local.data"]) {
       expect(() => auditIpkArchive(syntheticIpk(["index.html", privateRecord]))).toThrow(/private \.local or \.env records/);
     }
+  });
+
+  it("reads the installed appinfo.json and stamps the release version", () => {
+    expect(readIpkAppinfo(substreamIpk({ version: "1.2.3" }), "org.substream.app")).toMatchObject({ id: "org.substream.app", version: "1.2.3" });
+    expect(readIpkAppinfo(substreamIpk(), "other.app")).toBeUndefined();
+    expect(stampAppinfoVersion({ id: "org.substream.app", version: "0.1.0" }, "0.2.0")).toEqual({ id: "org.substream.app", version: "0.2.0" });
+    expect(() => stampAppinfoVersion({}, "0.2")).toThrow(/not a valid webOS version/);
+  });
+
+  it("keeps a clean IPK only when it installs this version and carries no private value", () => {
+    const options = { personal: false, appId: "org.substream.app", version: "0.2.0" };
+    expect(inspectBuiltIpk(substreamIpk(), options)).toBe("");
+    expect(inspectBuiltIpk(substreamIpk({ version: "0.1.0" }), options)).toMatch(/does not install org\.substream\.app 0\.2\.0/);
+    const leaking = substreamIpk({ extra: [{ name: "usr/palm/applications/org.substream.app/assets/index.js", content: "const a = 'synthetic-tmdb-token-value';" }] });
+    const environmentFiles = [{ TMDB_API_READ_ACCESS_TOKEN: "synthetic-tmdb-token-value" }];
+    expect(inspectBuiltIpk(leaking, { ...options, environmentFiles })).toMatch(/private settings \(TMDB_API_READ_ACCESS_TOKEN\)/);
+    expect(inspectBuiltIpk(leaking, { ...options, personal: true, environmentFiles })).toBe("");
+    expect(inspectBuiltIpk(Buffer.from("not an ipk"), options)).toMatch(/invalid or unreadable/);
   });
 });

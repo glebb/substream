@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+import { checksumLine, findPrivateValues, privateValues } from "./tizen.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const webosRoot = path.join(projectRoot, "webos");
@@ -11,6 +13,9 @@ const packageDir = path.join(webosRoot, "packages");
 const personalDistDir = path.join(webosRoot, "personal-dist");
 const personalPackageDir = path.join(webosRoot, "personal-packages");
 const manifestPath = path.join(webosRoot, "appinfo.json");
+
+/** The name a clean LG package is published under, beside Samsung's Substream.wgt. */
+export const WEBOS_PACKAGE_NAME = "Substream.ipk";
 
 /** LG tooling needs runtime paths and its external key store, not app credentials. */
 export function createWebosCliEnvironment(environment = process.env) {
@@ -57,7 +62,8 @@ export function readWebosManifest() {
   return manifest;
 }
 
-function parseTarEntries(data) {
+/** The files of a tar archive, with their contents. */
+function parseTarFiles(data) {
   const entries = [];
   let offset = 0;
   let nextName = "";
@@ -80,7 +86,7 @@ function parseTarEntries(data) {
       const match = pax.match(/(?:^|\n)\d+ path=([^\n]+)\n/);
       if (match) nextName = match[1];
     } else if (name) {
-      entries.push(nextName || name);
+      entries.push({ name: nextName || name, type, content: body });
       nextName = "";
     }
     offset += 512 + Math.ceil(size / 512) * 512;
@@ -88,23 +94,51 @@ function parseTarEntries(data) {
   return entries;
 }
 
-export function listIpkDataEntries(archive) {
-  if (!archive.subarray(0, 8).equals(Buffer.from("!<arch>\n"))) {
+/** The files of an IPK's application archive (data.tar.gz), with their contents. */
+export function readIpkDataFiles(archive) {
+  const bytes = Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength);
+  if (!bytes.subarray(0, 8).equals(Buffer.from("!<arch>\n"))) {
     throw new Error("LG CLI output is not a valid IPK archive");
   }
   let offset = 8;
-  while (offset + 60 <= archive.length) {
-    const header = archive.subarray(offset, offset + 60);
+  while (offset + 60 <= bytes.length) {
+    const header = bytes.subarray(offset, offset + 60);
     const name = header.subarray(0, 16).toString("ascii").trim().replace(/\/$/, "");
     const size = Number.parseInt(header.subarray(48, 58).toString("ascii").trim(), 10);
-    if (!Number.isFinite(size) || size < 0 || offset + 60 + size > archive.length) {
+    if (!Number.isFinite(size) || size < 0 || offset + 60 + size > bytes.length) {
       throw new Error("LG CLI output is not a valid IPK archive");
     }
-    const member = archive.subarray(offset + 60, offset + 60 + size);
-    if (name === "data.tar.gz") return parseTarEntries(gunzipSync(member));
+    const member = bytes.subarray(offset + 60, offset + 60 + size);
+    if (name === "data.tar.gz") return parseTarFiles(gunzipSync(member));
     offset += 60 + size + (size % 2);
   }
   throw new Error("IPK does not contain an application data archive");
+}
+
+export function listIpkDataEntries(archive) {
+  return readIpkDataFiles(archive).map((entry) => entry.name);
+}
+
+/**
+ * The appinfo.json an IPK installs for an app, or undefined. LG's packager
+ * places it at usr/palm/applications/<id>/appinfo.json.
+ */
+export function readIpkAppinfo(archive, appId) {
+  const wanted = `usr/palm/applications/${appId}/appinfo.json`;
+  const file = readIpkDataFiles(archive).find((entry) => entry.name.replace(/^\.\//, "") === wanted && entry.type !== "5");
+  if (!file) return undefined;
+  try {
+    const value = JSON.parse(file.content.toString("utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** webOS app versions are three numbers, like Substream's package.json version. */
+export function stampAppinfoVersion(manifest, version) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`package.json version ${version} is not a valid webOS version (major.minor.patch).`);
+  return { ...manifest, version };
 }
 
 export function privateConfigEntries(entries) {
@@ -194,12 +228,43 @@ function build(personal = false) {
   const manifest = readWebosManifest();
   requireOutputFile(path.join(outputDir, manifest.main), manifest.main);
   requireOutputFile(path.join(webosRoot, manifest.icon), manifest.icon);
-  copyFileSync(manifestPath, path.join(outputDir, "appinfo.json"));
+  // The package carries Substream's release version, as the Tizen package does.
+  writeFileSync(path.join(outputDir, "appinfo.json"), `${JSON.stringify(stampAppinfoVersion(manifest, packageVersion()), null, 2)}\n`);
   copyFileSync(path.join(webosRoot, manifest.icon), path.join(outputDir, manifest.icon));
   console.log(personal
     ? `Built PRIVATE personal webOS app in ${path.relative(projectRoot, outputDir)} for Chromium 120.`
     : `Built credential-free webOS app in ${path.relative(projectRoot, outputDir)} for Chromium 120.`);
   return true;
+}
+
+function packageVersion() {
+  return JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version;
+}
+
+function readEnvironmentFile(file) {
+  return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
+}
+
+/**
+ * Checks a built IPK before it is kept: no private records, Substream's app ID
+ * and this version, and for a clean package none of the private settings
+ * values. Returns a message for the operator, or "" when the package passes.
+ */
+export function inspectBuiltIpk(archive, { personal, appId, version, environmentFiles = [] }) {
+  let files;
+  try {
+    files = readIpkDataFiles(archive);
+  } catch {
+    return "The LG CLI produced an invalid or unreadable IPK archive.";
+  }
+  if (privateConfigEntries(files.map((file) => file.name)).length) return "The IPK contains private .local or .env records and cannot be used.";
+  const appinfo = readIpkAppinfo(archive, appId);
+  if (!appinfo || appinfo.id !== appId || appinfo.version !== version) return `The IPK does not install ${appId} ${version}.`;
+  if (!personal) {
+    const leaked = findPrivateValues(files.map((file) => ({ content: file.content.toString("latin1") })), privateValues(environmentFiles));
+    if (leaked.length) return `The clean IPK contains private settings (${leaked.join(", ")}); it was not saved.`;
+  }
+  return "";
 }
 
 function packageApp(personal = false) {
@@ -215,18 +280,38 @@ function packageApp(personal = false) {
     process.exitCode = 1;
     return;
   }
-  try {
-    auditIpkArchive(readFileSync(path.join(outputPackageDir, packages[0])));
-  } catch (error) {
-    console.error(error instanceof Error && error.message === "IPK contains private .local or .env records"
-      ? "The IPK contains private .local or .env records and cannot be used."
-      : "The LG CLI produced an invalid or unreadable IPK archive.");
-    rmSync(path.join(outputPackageDir, packages[0]), { force: true });
+  const built = path.join(outputPackageDir, packages[0]);
+  const version = packageVersion();
+  const problem = inspectBuiltIpk(readFileSync(built), {
+    personal,
+    appId: readWebosManifest().id,
+    version,
+    environmentFiles: [readEnvironmentFile(path.join(projectRoot, ".env")), readEnvironmentFile(path.join(projectRoot, ".env.live-relay"))],
+  });
+  if (problem) {
+    console.error(problem);
+    rmSync(built, { force: true });
     process.exitCode = 1;
     return;
   }
-  console.log(`${personal ? "Created PRIVATE personal artifact" : "Created"} ${path.join(path.relative(projectRoot, outputPackageDir), packages[0])}.`);
-  return path.join(outputPackageDir, packages[0]);
+  if (personal) {
+    console.log(`Created PRIVATE personal artifact ${path.relative(projectRoot, built)}.`);
+    return built;
+  }
+  // A clean package keeps one fixed name, as Substream.wgt does, with its checksum beside it.
+  const destination = path.join(outputPackageDir, WEBOS_PACKAGE_NAME);
+  copyFileSync(built, destination);
+  rmSync(built, { force: true });
+  writeFileSync(path.join(outputPackageDir, "SHA256SUMS"), checksumLine(destination, readFileSync(destination)));
+  console.log(`Created ${path.relative(projectRoot, destination)} (${version}, clean).`);
+  return destination;
+}
+
+/** The clean LG package for a release; throws when it could not be made. */
+export function packageWebos() {
+  const file = packageApp(false);
+  if (!file) throw new Error("The LG webOS package could not be made; the reason is above.");
+  return { file, version: packageVersion() };
 }
 
 /** Build first, then replace and launch one registered TV app; never echo CLI output. */

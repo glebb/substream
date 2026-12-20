@@ -2,19 +2,19 @@
 //
 //   node scripts/tizen.mjs package             clean, ready-signed tizen/packages/Substream.wgt
 //   node scripts/tizen.mjs package --personal  private build with .env defaults, tizen/personal-packages/
-//   node scripts/tizen.mjs release             clean package, then a GitHub prerelease with it
+//
+// `npm run release` (scripts/release.mjs) publishes the clean package.
 //
 // Packages are signed with the deliberately public community author in
 // certificates/ and the SDK's public distributor, so they install on Developer
 // Mode TVs without a Samsung account or DUID. See certificates/README.md.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
-import { privateKeyPath, signReleaseSums } from "./release-signing.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -293,67 +293,12 @@ export function packageTizen({ personal = false } = {}) {
   }
 }
 
-/**
- * Publishes the Tizen package and, when `buildHelper` is given, the standalone
- * TV helper executables it returns. SHA256SUMS lists every file, so the
- * maintainer's signature over it covers the helper downloads too.
- */
-export async function releaseTizen({ buildHelper } = {}) {
-  const status = capture("git", ["status", "--porcelain"]);
-  if (status.status !== 0 || status.stdout.trim()) {
-    throw new Error("Commit or stash every change first: a release must match a pushed commit.");
-  }
-  const head = capture("git", ["rev-parse", "HEAD"]).stdout.trim();
-  const pushed = capture("git", ["branch", "-r", "--contains", head]).stdout.trim();
-  if (!pushed) throw new Error("Push the current commit first: the release tag points at it.");
-  // Installers refuse unsigned releases, so check for the key before building.
-  if (!existsSync(privateKeyPath())) {
-    throw new Error(`No release signing key at ${privateKeyPath()}. See certificates/README.md#release-signing.`);
-  }
-
-  // Before the builds, which take minutes.
-  const tag = `v${JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version}`;
-  if (capture("gh", ["release", "view", tag]).status === 0) {
-    throw new Error(`Release ${tag} already exists. Raise the version in package.json for a new release.`);
-  }
-
-  const { file, version } = packageTizen({ personal: false });
-  const sums = path.join(path.dirname(file), "SHA256SUMS");
-  const helpers = buildHelper ? await buildHelper() : [];
-  for (const helper of helpers) appendFileSync(sums, checksumLine(helper, readFileSync(helper)));
-  const signature = signReleaseSums(sums, tag);
-  const notes = [
-    "Ready-signed Substream package for Samsung Tizen TVs (Tizen 3.0 and later).",
-    "",
-    "Signed with the public Substream community author and the Tizen SDK's public distributor: no Samsung certificate is needed, but the TV must be in Developer Mode.",
-    ...(helpers.length ? [
-      "",
-      "Easiest installation: download substream-tv-helper for your computer (macOS, Windows or Linux). It finds the TV, downloads and checks this package, installs it and sends your settings to the TV. It needs neither Node.js nor Tizen Studio.",
-      "The helper executables are not signed with an Apple or Microsoft certificate, so macOS and Windows ask before the first run: https://github.com/glebb/substream/blob/main/services/tv-helper/README.md",
-    ] : []),
-    "Manual installation: https://github.com/glebb/substream/blob/main/tizen/README.md",
-    "",
-    "Check the download with SHA256SUMS. SHA256SUMS.sig is the maintainer's Ed25519 signature over it and this tag; the public key is certificates/substream-release-signing.pub, and the companion installer refuses releases without a valid signature.",
-    "This is a clean build: it contains no playlist, API keys or companion address.",
-  ].join("\n");
-  run("gh", [
-    "release", "create", tag, file, sums, signature, ...helpers,
-    "--target", head, "--title", `Substream ${version}`, "--notes", notes, "--prerelease",
-  ]);
-}
-
 async function main(args) {
   const [command, ...rest] = args;
   const personal = rest.includes("--personal");
   const unknown = rest.filter((argument) => argument !== "--personal");
-  if (unknown.length || (command === "release" && personal)) throw new Error("Usage: node scripts/tizen.mjs <package [--personal]|release>");
-  if (command === "package") packageTizen({ personal });
-  else if (command === "release") {
-    // Loaded only here: the TV helper bundles this file, and must not pull in its own build tools.
-    const { buildTvHelper } = await import(new URL("./build-tv-helper.mjs", import.meta.url).href);
-    await releaseTizen({ buildHelper: buildTvHelper });
-  }
-  else throw new Error("Usage: node scripts/tizen.mjs <package [--personal]|release>");
+  if (unknown.length || command !== "package") throw new Error("Usage: node scripts/tizen.mjs package [--personal]. Releases: npm run release.");
+  packageTizen({ personal });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -9,6 +9,9 @@ export const RELEASE_REPOSITORY = "glebb/substream";
 /** The Tizen application ID every Substream package must declare. */
 export const SUBSTREAM_APP_ID = "Substream0.Substream";
 
+/** The LG webOS app ID every Substream .ipk must install (webos/appinfo.json). */
+export const WEBOS_APP_ID = "org.substream.app";
+
 /**
  * SHA-256 of the public community author certificate (certificates/README.md).
  * A TV refuses an update signed by another author, or forces an uninstall that

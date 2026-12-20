@@ -19,6 +19,25 @@ installed version on the TV before changing the engine target. LG's engine
 table lists Chromium 120 for webOS 25 and Chromium 108 for webOS 24. An OS
 update does not establish support for additional codecs or containers.
 
+## Install a release
+
+Each [release](https://github.com/glebb/substream/releases) carries a clean
+`Substream.ipk`. The easiest way to install it is the
+[TV helper](../services/tv-helper/README.md#lg-tvs): it finds the TV, checks the
+release signature and the package, and installs it through Developer Mode
+without LG's CLI. On the TV, install LG's **Developer Mode** app, sign in with
+a free LG developer account, turn **Dev Mode Status** on (the TV restarts),
+then turn **Key Server** on and type the passphrase the app shows into the
+helper. The helper keeps the TV's Developer Mode key for later installs, as
+`ares-novacom --getkey` does.
+
+With LG's CLI instead, register the TV as below and run
+`ares-install --device lg-tv-example Substream.ipk`.
+
+A release package replaces a personal or self-built one with the same app ID
+(`org.substream.app`). Whether its saved settings survive that has not been
+checked on a TV yet.
+
 ## Prepare the TV and CLI
 
 Install LG's current [webOS CLI](https://webostv.developer.lge.com/develop/tools/cli-installation)
@@ -90,16 +109,21 @@ From the project root:
 ```sh
 npm run build:webos
 npm run package:webos
-npm run install:webos -- --device lg-tv-example webos/packages/<generated-file>.ipk
+npm run install:webos -- --device lg-tv-example webos/packages/Substream.ipk
 npm run launch:webos -- --device lg-tv-example
 ```
 
 `build:webos` produces the clean Chromium 120 staging directory at
-`webos/dist/`; it does not read `.env` or embed personal defaults.
-`package:webos` invokes LG's `ares-package` and writes the IPK to
-`webos/packages/`. Both clean commands work without a TV target; packaging
+`webos/dist/`; it does not read `.env` or embed personal defaults. Both builds
+stamp `appinfo.json` with the `package.json` version, as the Tizen package is.
+`package:webos` invokes LG's `ares-package` and writes
+`webos/packages/Substream.ipk` with its `SHA256SUMS`; `npm run release`
+publishes that file. Both clean commands work without a TV target; packaging
 requires the official CLI. The package command audits the IPK's application
-archive and rejects `.env` / `.env.*` and `.local` / `.local.*` path components.
+archive: it rejects `.env` / `.env.*` and `.local` / `.local.*` path
+components, requires the app ID and version to match, and refuses a clean
+package that contains any value of the private `.env` / `.env.live-relay`
+settings, naming only the setting.
 
 For the private personal package, use the explicit personal commands:
 

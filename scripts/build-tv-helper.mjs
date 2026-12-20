@@ -92,6 +92,9 @@ export async function bundleHelper(outputFile) {
     target: "node22",
     legalComments: "none",
     logLevel: "warning",
+    // ssh2's optional native add-ons: it loads them in a try block and uses
+    // its JavaScript code without them, which is what the helper ships.
+    external: ["*.node", "cpu-features"],
     // The bundled scripts decide from these whether they were started directly;
     // inside the helper none of them was, so they get a place that is no real
     // file. Windows only accepts a file address with a drive letter.

@@ -24,9 +24,11 @@ import {
   ReleaseError,
   useLocalPackage,
   type ReleaseChannel,
-  type ReleaseChoice,
+  type ReleaseChoices,
+  type TvPlatform,
   type VerifiedPackage,
 } from "./release.ts";
+import { hasStoredKey, installWebosPackage, WebosInstallError, type WebosInstallStep } from "./webos-install.ts";
 
 /** The page: an asset inside the standalone helper, a file beside this one otherwise. */
 function readUi(): string {
@@ -39,12 +41,14 @@ export type JobState = {
   id: string;
   ip: string;
   status: "running" | "done" | "failed";
-  step?: InstallStep | "download" | "sdb";
+  step?: InstallStep | WebosInstallStep | "download" | "sdb";
   version?: string;
   source?: VerifiedPackage["source"];
   launched?: boolean;
   error?: string;
   errorCode?: number;
+  /** An LG installer's own short status code, when it gave one. */
+  detail?: string;
 };
 
 export type HelperDependencies = {
@@ -53,6 +57,9 @@ export type HelperDependencies = {
   latestRelease: typeof fetchLatestRelease;
   obtain: typeof obtainRelease;
   install: typeof installPackage;
+  installWebos: typeof installWebosPackage;
+  /** Whether the helper holds LG Developer Mode's key for the TV at this address. */
+  hasLgKey: (ip: string) => boolean;
   sdbPath: () => string | undefined;
   /** Whether the helper can download sdb itself when this computer has none. */
   sdbDownloadable: () => boolean;
@@ -68,6 +75,8 @@ const defaults: Omit<HelperDependencies, "handoff"> = {
   latestRelease: fetchLatestRelease,
   obtain: obtainRelease,
   install: installPackage,
+  installWebos: installWebosPackage,
+  hasLgKey: (ip) => hasStoredKey(ip),
   sdbPath: () => findSdb(),
   sdbDownloadable: () => sdbDownloadable(),
   ensureSdb: () => ensureSdb(),
@@ -76,8 +85,8 @@ const defaults: Omit<HelperDependencies, "handoff"> = {
 
 export type HelperOptions = {
   token?: string;
-  /** A development package from this computer; offered beside releases. */
-  localPackage?: string;
+  /** Development packages from this computer, by TV system; offered beside releases. */
+  localPackages?: Partial<Record<TvPlatform, string>>;
   dependencies?: Partial<HelperDependencies>;
 };
 
@@ -132,11 +141,13 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
   const deps: HelperDependencies = { ...defaults, handoff: options.dependencies?.handoff ?? new HandoffService(), ...options.dependencies };
   const tvs = new Map<string, TvInfo>();
   const jobs = new Map<string, JobState>();
-  const releases: Partial<Record<ReleaseChannel, ReleaseChoice>> = {};
+  const releases: Partial<Record<ReleaseChannel, ReleaseChoices>> = {};
+  const localPackages = options.localPackages ?? {};
   let allowedHosts: string[] = [];
 
   function tvView(tv: TvInfo) {
-    return { ...tv, readiness: installReadiness(tv, deps.localAddresses()) };
+    const hasKey = tv.platform === "webos" ? deps.hasLgKey(tv.ip) : undefined;
+    return { ...tv, ...(hasKey === undefined ? {} : { hasKey }), readiness: installReadiness(tv, deps.localAddresses(), hasKey === undefined ? {} : { hasKey }) };
   }
 
   function state() {
@@ -144,7 +155,7 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
       sdb: Boolean(deps.sdbPath()),
       sdbDownloadable: deps.sdbDownloadable(),
       localAddresses: deps.localAddresses(),
-      localPackage: Boolean(options.localPackage),
+      localPackages: { tizen: Boolean(localPackages.tizen), webos: Boolean(localPackages.webos) },
       tvs: [...tvs.values()].map(tvView),
       releases,
       jobs: [...jobs.values()],
@@ -153,30 +164,45 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
     };
   }
 
-  async function runJob(job: JobState, source: { channel: ReleaseChannel } | { local: true }, reinstall: boolean) {
+  async function runJob(job: JobState, tv: TvInfo, source: { channel: ReleaseChannel } | { local: true }, options: { reinstall: boolean; passphrase?: string }) {
     try {
       job.step = "download";
       let verified: VerifiedPackage;
       if ("local" in source) {
-        verified = useLocalPackage(options.localPackage as string);
+        verified = useLocalPackage(localPackages[tv.platform] as string);
       } else {
-        const choice = releases[source.channel] ?? await deps.latestRelease(source.channel);
-        releases[source.channel] = choice;
-        if (choice.status !== "found") throw new HttpError(404, "no-signed-release");
+        const choices = releases[source.channel] ?? await deps.latestRelease(source.channel);
+        releases[source.channel] = choices;
+        const choice = choices[tv.platform];
+        if (choice.status !== "found") throw new HttpError(404, tv.platform === "webos" ? "no-signed-release-lg" : "no-signed-release");
         verified = await deps.obtain(choice.release);
       }
+      if (verified.platform !== tv.platform) throw new HttpError(400, "wrong-package");
       job.version = verified.version;
       job.source = verified.source;
-      job.step = "sdb";
-      const sdbPath = await deps.ensureSdb();
-      const result = await deps.install({ ip: job.ip, file: verified.file, reinstall, sdbPath, onStep: (step) => { job.step = step; } });
-      job.launched = result.launched;
+      if (tv.platform === "webos") {
+        const result = await deps.installWebos({
+          ip: job.ip,
+          file: verified.file,
+          ...(options.passphrase ? { passphrase: options.passphrase } : {}),
+          onStep: (step) => { job.step = step; },
+        });
+        job.launched = result.launched;
+      } else {
+        job.step = "sdb";
+        const sdbPath = await deps.ensureSdb();
+        const result = await deps.install({ ip: job.ip, file: verified.file, reinstall: options.reinstall, sdbPath, onStep: (step) => { job.step = step; } });
+        job.launched = result.launched;
+      }
       job.status = "done";
     } catch (error) {
       job.status = "failed";
       if (error instanceof InstallError) {
         job.error = error.reason;
         if (error.code !== undefined) job.errorCode = error.code;
+      } else if (error instanceof WebosInstallError) {
+        job.error = error.reason;
+        if (error.detail) job.detail = error.detail;
       } else if (error instanceof ReleaseError || error instanceof HttpError || error instanceof SdbError) {
         job.error = error.code;
       } else {
@@ -199,7 +225,7 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
     if (pathname === "/api/tv") {
       if (!isIpv4(body.ip)) throw new HttpError(400, "invalid-address");
       const tv = await deps.probe(body.ip);
-      if (!tv) throw new HttpError(404, "no-samsung-tv");
+      if (!tv) throw new HttpError(404, "no-tv");
       tvs.set(tv.ip, tv);
       return send(response, 200, state());
     }
@@ -241,13 +267,19 @@ export function createHelperServer(options: HelperOptions = {}): { server: Serve
       return send(response, 200, state());
     }
     if (pathname === "/api/install") {
-      if (!isIpv4(body.ip) || !tvs.has(body.ip)) throw new HttpError(400, "unknown-tv");
-      if ([...jobs.values()].some((job) => job.ip === body.ip && job.status === "running")) throw new HttpError(409, "install-running");
+      const tv = isIpv4(body.ip) ? tvs.get(body.ip) : undefined;
+      if (!tv) throw new HttpError(400, "unknown-tv");
+      if ([...jobs.values()].some((job) => job.ip === tv.ip && job.status === "running")) throw new HttpError(409, "install-running");
       const local = body.source === "local";
-      if (local && !options.localPackage) throw new HttpError(400, "no-local-package");
-      const job: JobState = { id: randomBytes(8).toString("hex"), ip: body.ip, status: "running" };
+      if (local && !localPackages[tv.platform]) throw new HttpError(400, "no-local-package");
+      // LG Developer Mode's key passphrase: used for this install only, never stored or shown.
+      const passphrase = tv.platform === "webos" && typeof body.passphrase === "string" ? body.passphrase.trim().slice(0, 64) : undefined;
+      const job: JobState = { id: randomBytes(8).toString("hex"), ip: tv.ip, status: "running" };
       jobs.set(job.id, job);
-      void runJob(job, local ? { local: true } : { channel: channelOf(body.channel) }, body.reinstall === true);
+      void runJob(job, tv, local ? { local: true } : { channel: channelOf(body.channel) }, {
+        reinstall: tv.platform === "tizen" && body.reinstall === true,
+        ...(passphrase ? { passphrase } : {}),
+      });
       return send(response, 202, { job });
     }
     throw new HttpError(404, "not-found");

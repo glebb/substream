@@ -189,7 +189,7 @@ records and keys in ignored local files:
 ```sh
 npm run build:webos
 npm run package:webos
-npm run install:webos -- --device examplewebos webos/packages/<generated-file>.ipk
+npm run install:webos -- --device examplewebos webos/packages/Substream.ipk
 npm run launch:webos -- --device examplewebos
 npm run build:webos:personal
 npm run package:webos:personal

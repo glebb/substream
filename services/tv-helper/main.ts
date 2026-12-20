@@ -1,25 +1,29 @@
 /**
- * Substream TV helper: finds Samsung TVs on this network, downloads the
- * latest signed Substream release from GitHub, verifies it and installs it.
+ * Substream TV helper: finds Samsung and LG TVs on this network, downloads
+ * the latest signed Substream release from GitHub, verifies it and installs it.
  *
  *   npm run tv-helper                          open the helper in the browser
  *   npm run tv-helper -- --no-open             only print its address
  *   npm run tv-helper -- --port 8795           use a fixed local port
- *   npm run tv-helper -- --package <file.wgt>  also offer a locally built package
+ *   npm run tv-helper -- --package <file>      also offer a locally built .wgt or .ipk (repeatable)
  *   npm run tv-helper -- --self-test           check that the helper works on this computer, then exit
  */
 import { spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { utils as sshUtils } from "ssh2";
 import { runCommand } from "./install.ts";
+import { localPackagePlatform, type TvPlatform } from "./release.ts";
 import { ensureSdb } from "./sdb.ts";
 import { createHelperServer } from "./server.ts";
+import { openDeveloperKey } from "./webos-install.ts";
 
-export function parseArguments(args: readonly string[]): { port: number; open: boolean; localPackage?: string; selfTest?: true } {
+export function parseArguments(args: readonly string[]): { port: number; open: boolean; localPackages?: Partial<Record<TvPlatform, string>>; selfTest?: true } {
   let port = 0;
   let open = true;
   let selfTest = false;
-  let localPackage: string | undefined;
+  const localPackages: Partial<Record<TvPlatform, string>> = {};
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--no-open") open = false;
@@ -29,11 +33,13 @@ export function parseArguments(args: readonly string[]): { port: number; open: b
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port needs a number from 1 to 65535.");
     } else if (argument === "--package") {
       const file = args[++index];
-      if (!file || !existsSync(file)) throw new Error("--package needs an existing .wgt file.");
-      localPackage = path.resolve(file);
-    } else throw new Error(`Unknown option ${argument}. Options: --port <n>, --package <file.wgt>, --no-open, --self-test.`);
+      const platform = file ? localPackagePlatform(file) : undefined;
+      if (!file || !platform || !existsSync(file)) throw new Error("--package needs an existing .wgt (Samsung) or .ipk (LG) file.");
+      if (localPackages[platform]) throw new Error(`--package was given two ${path.extname(file)} files.`);
+      localPackages[platform] = path.resolve(file);
+    } else throw new Error(`Unknown option ${argument}. Options: --port <n>, --package <file.wgt|file.ipk>, --no-open, --self-test.`);
   }
-  return { port, open, ...(localPackage ? { localPackage } : {}), ...(selfTest ? { selfTest: true as const } : {}) };
+  return { port, open, ...(Object.keys(localPackages).length ? { localPackages } : {}), ...(selfTest ? { selfTest: true as const } : {}) };
 }
 
 function openInBrowser(url: string) {
@@ -47,8 +53,9 @@ function openInBrowser(url: string) {
 
 /**
  * Checks the parts that differ between computers: that the helper's page is
- * served, and that Samsung's sdb is there (downloading it when it is not) and
- * starts. It contacts no TV. Used after building the standalone executables.
+ * served, that Samsung's sdb is there (downloading it when it is not) and
+ * starts, and that LG installs' key handling and SSH client work in this
+ * build. It contacts no TV. Used after building the standalone executables.
  */
 export async function selfTest(write: (line: string) => void = (line) => { process.stdout.write(`${line}\n`); }): Promise<boolean> {
   let passed = true;
@@ -79,6 +86,15 @@ export async function selfTest(write: (line: string) => void = (line) => { proce
   } catch (error) {
     check("sdb", false, error instanceof Error ? error.message : "could not be started");
   }
+  try {
+    // An LG key server hands out a passphrase-protected RSA key: open one and read it as ssh2 would.
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const encrypted = privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-128-cbc", passphrase: "SELFTEST" }).toString();
+    const parsed = sshUtils.parseKey(openDeveloperKey(encrypted, "SELFTEST"));
+    check("ssh", !(parsed instanceof Error) && !Array.isArray(parsed) && parsed.type === "ssh-rsa", "LG Developer Mode keys can be opened and used");
+  } catch {
+    check("ssh", false, "LG Developer Mode keys could not be opened");
+  }
   write(passed ? "The helper works on this computer." : "The helper does not work on this computer yet.");
   return passed;
 }
@@ -89,7 +105,7 @@ export async function main() {
     process.exitCode = await selfTest() ? 0 : 1;
     return;
   }
-  const { server, stopHandoff } = createHelperServer(options.localPackage ? { localPackage: options.localPackage } : {});
+  const { server, stopHandoff } = createHelperServer(options.localPackages ? { localPackages: options.localPackages } : {});
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port, "127.0.0.1", resolve);

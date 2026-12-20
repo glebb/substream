@@ -9,6 +9,7 @@ import { isTizenRuntime, registerTizenPlaybackKeys } from "../platform/tizen/rem
 
 import { readUsbSettingsFile, tizenUsbFilesystem } from "../platform/tizen/usb-settings-file.ts";
 import { tizenSettingsHandoff } from "../platform/tizen/settings-handoff.ts";
+import { webosSettingsHandoff } from "../platform/webos/settings-handoff.ts";
 import { SETTINGS_FILE_MAX_BYTES, SETTINGS_FILE_NAMES } from "../application/settings-file.ts";
 import { discoverTizenEmbeddedSubtitles } from "../platform/tizen/embedded-subtitle-discovery.ts";
 import { AndroidPlaybackPlayerFactory } from "../platform/android/player-factory.ts";
@@ -78,8 +79,8 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
     playbackRelease: new PlaybackReleaseBarrier(),
     catalogue: createIndexedDbCatalogRepositoryFactory(),
     ...(usbFilesystem ? { settingsFile: { read: () => readUsbSettingsFile(usbFilesystem, SETTINGS_FILE_NAMES, SETTINGS_FILE_MAX_BYTES) } } : {}),
-    // Receiving settings from the viewer's TV helper is offered on Tizen only until other TVs are checked.
-    ...(tizen ? { settingsHandoff: tizenSettingsHandoff() } : {}),
+    // Receiving settings from the viewer's TV helper: Samsung and LG TVs, which the helper installs on.
+    ...(tizen ? { settingsHandoff: tizenSettingsHandoff() } : webos ? { settingsHandoff: webosSettingsHandoff() } : {}),
     subtitleDiscovery: { discover: async (url, signal) => {
       const cacheKey = stableId(url);
       const cached = subtitleCache.get(cacheKey, "media");

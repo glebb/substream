@@ -5,13 +5,15 @@ import path from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSignature, generateReleaseKey } from "../../scripts/release-signing.mjs";
-import { AUTHOR_CERTIFICATE_SHA256, RELEASE_PUBLIC_KEYS, RELEASE_REPOSITORY, SUBSTREAM_APP_ID } from "./pins.ts";
+import { substreamIpk } from "../../scripts/synthetic-ipk.ts";
+import { AUTHOR_CERTIFICATE_SHA256, RELEASE_PUBLIC_KEYS, RELEASE_REPOSITORY, SUBSTREAM_APP_ID, WEBOS_APP_ID } from "./pins.ts";
 import {
   checksumFor,
   chooseRelease,
   compareVersions,
   defaultCacheDirectory,
   inspectPackage,
+  localPackagePlatform,
   obtainRelease,
   ReleaseError,
   verifyPackageContents,
@@ -54,12 +56,13 @@ describe("pinned values", () => {
     const readme = readFileSync(path.join(projectRoot, "certificates", "README.md"), "utf8");
     expect(readme).toMatch(new RegExp(`\\| Certificate SHA-256 \\| \`${AUTHOR_CERTIFICATE_SHA256}\` \\|`));
     expect(readFileSync(path.join(projectRoot, "tizen", "config.xml"), "utf8")).toContain(`id="${SUBSTREAM_APP_ID}"`);
+    expect(JSON.parse(readFileSync(path.join(projectRoot, "webos", "appinfo.json"), "utf8")).id).toBe(WEBOS_APP_ID);
   });
 });
 
-function githubRelease(tag: string, options: { prerelease?: boolean; draft?: boolean; signed?: boolean; publishedAt?: string; assetBase?: string } = {}) {
+function githubRelease(tag: string, options: { prerelease?: boolean; draft?: boolean; signed?: boolean; publishedAt?: string; assetBase?: string; lg?: boolean } = {}) {
   const base = options.assetBase ?? `https://github.com/${RELEASE_REPOSITORY}/releases/download/${tag}/`;
-  const names = ["Substream.wgt", "SHA256SUMS", ...(options.signed === false ? [] : ["SHA256SUMS.sig"])];
+  const names = ["Substream.wgt", ...(options.lg ? ["Substream.ipk"] : []), "SHA256SUMS", ...(options.signed === false ? [] : ["SHA256SUMS.sig"])];
   return {
     tag_name: tag,
     name: `Substream ${tag.slice(1)}`,
@@ -92,6 +95,15 @@ describe("choosing a release", () => {
     expect(chooseRelease({ message: "Not Found" }, "stable")).toEqual({ status: "none", skippedUnsigned: 0 });
   });
 
+  it("picks, per TV system, the newest release that carries its package", () => {
+    const releases = [githubRelease("v0.3.0"), githubRelease("v0.2.0", { lg: true })];
+    const samsung = chooseRelease(releases, "stable", "tizen");
+    const lg = chooseRelease(releases, "stable", "webos");
+    expect(samsung.status === "found" && samsung.release).toMatchObject({ platform: "tizen", tag: "v0.3.0" });
+    expect(lg.status === "found" && lg.release).toMatchObject({ platform: "webos", tag: "v0.2.0", assets: { package: { name: "Substream.ipk" } } });
+    expect(chooseRelease([githubRelease("v0.3.0")], "stable", "webos")).toEqual({ status: "none", skippedUnsigned: 0 });
+  });
+
   it("compares versions numerically", () => {
     expect(compareVersions("0.10.0", "0.9.9")).toBe(1);
     expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
@@ -112,23 +124,23 @@ describe("verifying a release", () => {
   });
 
   it("accepts a signed, intact package by the pinned author", () => {
-    expect(verifyReleaseFiles({ tag: "v0.2.0", wgt, sums, signatureText, publicKeys })).toEqual({ ok: true, version: "0.2.0", appId: SUBSTREAM_APP_ID });
+    expect(verifyReleaseFiles({ tag: "v0.2.0", file: wgt, sums, signatureText, publicKeys })).toEqual({ ok: true, version: "0.2.0", appId: SUBSTREAM_APP_ID });
   });
 
   it("refuses what is not signed by a pinned key, for this tag, or intact", () => {
-    expect(verifyReleaseFiles({ tag: "v0.2.0", wgt, sums, signatureText }).ok).toBe(false);
-    expect(verifyReleaseFiles({ tag: "v0.3.0", wgt, sums, signatureText, publicKeys })).toEqual({ ok: false, reason: "signature-tag-mismatch" });
+    expect(verifyReleaseFiles({ tag: "v0.2.0", file: wgt, sums, signatureText }).ok).toBe(false);
+    expect(verifyReleaseFiles({ tag: "v0.3.0", file: wgt, sums, signatureText, publicKeys })).toEqual({ ok: false, reason: "signature-tag-mismatch" });
     const tampered = packageBytes({ version: "0.2.0", appId: "Evil0.Substream" });
-    expect(verifyReleaseFiles({ tag: "v0.2.0", wgt: tampered, sums, signatureText, publicKeys })).toEqual({ ok: false, reason: "checksum-mismatch" });
+    expect(verifyReleaseFiles({ tag: "v0.2.0", file: tampered, sums, signatureText, publicKeys })).toEqual({ ok: false, reason: "checksum-mismatch" });
     const otherSums = strToU8(`${sha256(wgt)}  Other.wgt\n`);
-    expect(verifyReleaseFiles({ tag: "v0.2.0", wgt, sums: otherSums, signatureText: createSignature(otherSums, "v0.2.0", key.privateKeyPem), publicKeys }))
+    expect(verifyReleaseFiles({ tag: "v0.2.0", file: wgt, sums: otherSums, signatureText: createSignature(otherSums, "v0.2.0", key.privateKeyPem), publicKeys }))
       .toEqual({ ok: false, reason: "sums-missing-entry" });
   });
 
   it("refuses a correctly signed package that the TV would not accept as Substream", () => {
     const check = (bytes: Uint8Array, tag = "v0.2.0") => {
       const bytesSums = sumsFor(bytes);
-      return verifyReleaseFiles({ tag, wgt: bytes, sums: bytesSums, signatureText: createSignature(bytesSums, tag, key.privateKeyPem), publicKeys });
+      return verifyReleaseFiles({ tag, file: bytes, sums: bytesSums, signatureText: createSignature(bytesSums, tag, key.privateKeyPem), publicKeys });
     };
     expect(check(packageBytes({ certificate: otherCertificate }))).toEqual({ ok: false, reason: "author-mismatch" });
     expect(check(packageBytes({ certificate: null }))).toEqual({ ok: false, reason: "author-missing" });
@@ -139,6 +151,28 @@ describe("verifying a release", () => {
   it("checks a local package's author and app ID without a release signature", () => {
     expect(verifyPackageContents(wgt)).toEqual({ ok: true, version: "0.2.0", appId: SUBSTREAM_APP_ID });
     expect(verifyPackageContents(packageBytes({ certificate: otherCertificate }))).toEqual({ ok: false, reason: "author-mismatch" });
+  });
+
+  it("accepts a signed, intact LG package that installs Substream at the tag's version", () => {
+    const ipk = substreamIpk({ version: "0.2.0" });
+    const ipkSums = strToU8(`${sha256(wgt)}  Substream.wgt\n${sha256(ipk)}  Substream.ipk\n`);
+    const check = (bytes: Uint8Array, bytesSums = ipkSums) => verifyReleaseFiles({
+      tag: "v0.2.0", platform: "webos", file: bytes, sums: bytesSums, signatureText: createSignature(bytesSums, "v0.2.0", key.privateKeyPem), publicKeys,
+    });
+    expect(check(ipk)).toEqual({ ok: true, version: "0.2.0", appId: WEBOS_APP_ID });
+    expect(check(substreamIpk({ version: "0.2.1" }))).toEqual({ ok: false, reason: "checksum-mismatch" });
+    const other = substreamIpk({ appId: "org.other.app" });
+    expect(check(other, strToU8(`${sha256(other)}  Substream.ipk\n`))).toEqual({ ok: false, reason: "app-id-mismatch" });
+    const older = substreamIpk({ version: "0.1.0" });
+    expect(check(older, strToU8(`${sha256(older)}  Substream.ipk\n`))).toEqual({ ok: false, reason: "version-mismatch" });
+    expect(check(wgt, strToU8(`${sha256(wgt)}  Substream.ipk\n`))).toEqual({ ok: false, reason: "not-a-package" });
+    expect(check(ipk, sums)).toEqual({ ok: false, reason: "sums-missing-entry" });
+  });
+
+  it("tells local packages apart by their file name", () => {
+    expect(localPackagePlatform("/builds/Substream.wgt")).toBe("tizen");
+    expect(localPackagePlatform("/builds/org.substream.app_0.2.0_all.IPK")).toBe("webos");
+    expect(localPackagePlatform("/builds/Substream.zip")).toBeUndefined();
   });
 
   it("parses sha256sum lines", () => {
@@ -171,12 +205,24 @@ describe("obtaining a release", () => {
     const cacheDirectory = tempDir();
     const github = fakeGitHub({ "Substream.wgt": wgt, SHA256SUMS: sums, "SHA256SUMS.sig": signature });
     const verified = await obtainRelease(release, { cacheDirectory, fetchImpl: github.fetchImpl, publicKeys: [key.publicKeyPem] });
-    expect(verified).toEqual({ file: path.join(cacheDirectory, "releases", "v0.2.0", "Substream.wgt"), tag: "v0.2.0", version: "0.2.0", source: "release" });
+    expect(verified).toEqual({ platform: "tizen", file: path.join(cacheDirectory, "releases", "v0.2.0", "Substream.wgt"), tag: "v0.2.0", version: "0.2.0", source: "release" });
     expect(github.requested.every((url) => url.startsWith(`https://github.com/${RELEASE_REPOSITORY}/releases/download/v0.2.0/`))).toBe(true);
     expect(github.requested).toHaveLength(3);
     const again = await obtainRelease(release, { cacheDirectory, fetchImpl: github.fetchImpl, publicKeys: [key.publicKeyPem] });
     expect(again.file).toBe(verified.file);
     expect(github.requested).toHaveLength(3);
+  });
+
+  it("downloads and caches the LG package of a release", async () => {
+    const ipk = substreamIpk({ version: "0.2.0" });
+    const bothSums = strToU8(`${sha256(wgt)}  Substream.wgt\n${sha256(ipk)}  Substream.ipk\n`);
+    const lgChoice = chooseRelease([githubRelease("v0.2.0", { lg: true })], "stable", "webos");
+    if (lgChoice.status !== "found") throw new Error("fixture release not chosen");
+    const cacheDirectory = tempDir();
+    const github = fakeGitHub({ "Substream.ipk": ipk, SHA256SUMS: bothSums, "SHA256SUMS.sig": strToU8(createSignature(bothSums, "v0.2.0", key.privateKeyPem)) });
+    const verified = await obtainRelease(lgChoice.release, { cacheDirectory, fetchImpl: github.fetchImpl, publicKeys: [key.publicKeyPem] });
+    expect(verified).toEqual({ platform: "webos", file: path.join(cacheDirectory, "releases", "v0.2.0", "Substream.ipk"), tag: "v0.2.0", version: "0.2.0", source: "release" });
+    expect(github.requested.some((url) => url.endsWith("/Substream.wgt"))).toBe(false);
   });
 
   it("caches nothing when verification fails", async () => {
@@ -197,7 +243,7 @@ describe("obtaining a release", () => {
     const missing = fakeGitHub({});
     await expect(obtainRelease(release, { cacheDirectory: tempDir(), fetchImpl: missing.fetchImpl, publicKeys: [key.publicKeyPem] }))
       .rejects.toEqual(new ReleaseError("download-failed"));
-    const huge = { ...release, assets: { ...release.assets, wgt: { ...release.assets.wgt, size: 200 * 1024 * 1024 } } };
+    const huge = { ...release, assets: { ...release.assets, package: { ...release.assets.package, size: 200 * 1024 * 1024 } } };
     const github = fakeGitHub({ "Substream.wgt": wgt, SHA256SUMS: sums, "SHA256SUMS.sig": signature });
     await expect(obtainRelease(huge, { cacheDirectory: tempDir(), fetchImpl: github.fetchImpl, publicKeys: [key.publicKeyPem] }))
       .rejects.toEqual(new ReleaseError("download-too-large"));

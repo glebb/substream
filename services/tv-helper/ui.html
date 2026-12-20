@@ -37,7 +37,7 @@
 <main>
   <h1>Substream TV helper</h1>
   <div id="helper-down" class="notice error" style="display:none;margin:0 0 18px" role="alert">The helper is no longer running, so this page can't do anything. Start it again with <code>npm run tv-helper</code>; it opens a new page.</div>
-  <p class="lede">Installs the latest signed Substream release on Samsung TVs on this network, and sends them your playlist address and API keys.</p>
+  <p class="lede">Installs the latest signed Substream release on Samsung and LG TVs on this network, and sends them your playlist address and API keys.</p>
 
   <section>
     <h2>Release</h2>
@@ -90,6 +90,8 @@ const MESSAGES = {
   "github-unavailable": "GitHub could not be reached. Check this computer's internet connection.",
   "github-rate-limited": "GitHub is limiting requests from this network. Try again in a few minutes.",
   "no-signed-release": "No signed release is published for this channel yet.",
+  "no-signed-release-lg": "No signed release with an LG package is published for this channel yet.",
+  "wrong-package": "That package is for another kind of TV.",
   "download-failed": "The download failed. Try again.",
   "download-too-large": "The release is larger than a Substream package can be; it was not installed.",
   "signature-bad-signature": "The release signature does not match. The download was refused.",
@@ -99,7 +101,7 @@ const MESSAGES = {
   "signature-invalid-tag": "The release has an unexpected version tag. The download was refused.",
   "sums-missing-entry": "The release checksum file does not list the package. The download was refused.",
   "checksum-mismatch": "The downloaded package does not match its checksum. It was refused.",
-  "not-a-package": "The file is not a Tizen package.",
+  "not-a-package": "The file is not a Substream package for this TV.",
   "author-missing": "The package has no author signature.",
   "author-mismatch": "The package is signed by a different author than Substream releases, so the TV would refuse it as an update.",
   "app-id-mismatch": "The package is not Substream.",
@@ -113,7 +115,14 @@ const MESSAGES = {
   "push-failed": "The package could not be copied to the TV.",
   "author-or-certificate": "The TV refused the package (error 118). A Substream signed by another author is probably installed. Use “Remove and reinstall”, which deletes Substream's saved data on the TV.",
   "install-failed": "The TV's installer reported a failure.",
-  "no-samsung-tv": "No Samsung TV answered at that address.",
+  "no-tv": "No Samsung or LG TV answered at that address.",
+  "lg-key-server-off": "The TV's key server did not answer. In the Developer Mode app on the TV, turn Key Server On, then try again.",
+  "lg-passphrase-required": "Enter the passphrase the Developer Mode app shows on the TV.",
+  "lg-passphrase-wrong": "That passphrase did not open the TV's key. Check it in the Developer Mode app (letters and digits, case matters).",
+  "lg-key-rejected": "The TV no longer accepts the key this helper kept; Developer Mode was probably turned off and on again. Enter the passphrase the Developer Mode app shows now.",
+  "lg-connect-failed": "The TV refused the connection. Check that the Developer Mode app shows Dev Mode Status On, then check again.",
+  "lg-push-failed": "The package could not be copied to the TV.",
+  "lg-install-failed": "The TV's installer reported a failure.",
   "unknown-tv": "Find or add the TV first.",
   "install-running": "An installation is already running on this TV.",
   "no-local-package": "No local package was given to the helper.",
@@ -132,7 +141,8 @@ Object.assign(MESSAGES, {
 });
 const FIELD_NAMES = { playlistUrl: "playlist address", openSubtitlesApiKey: "OpenSubtitles API key", tmdbReadAccessToken: "TMDb Read Access Token", tmdbApiKey: "TMDb API key" };
 const fieldNames = (fields) => fields.map((field) => FIELD_NAMES[field] || field).join(", ");
-const STEPS = { download: "Downloading and verifying", sdb: "Getting Samsung's sdb tool", connect: "Connecting", push: "Copying to the TV", uninstall: "Removing the old app", install: "Installing", launch: "Starting Substream" };
+const STEPS = { download: "Downloading and verifying", sdb: "Getting Samsung's sdb tool", key: "Getting Developer Mode's key", connect: "Connecting", push: "Copying to the TV", uninstall: "Removing the old app", install: "Installing", launch: "Starting Substream" };
+const SYSTEMS = { tizen: "Samsung", webos: "LG" };
 
 let state = null;
 let pollTimer = null;
@@ -174,16 +184,25 @@ const message = (code) => MESSAGES[code] || MESSAGES["unexpected-error"];
 function renderRelease() {
   const box = $("release");
   box.replaceChildren();
-  const choice = state.releases[$("channel").value];
-  if (!choice) {
+  const choices = state.releases[$("channel").value];
+  const found = choices ? Object.keys(SYSTEMS).filter((system) => choices[system].status === "found") : [];
+  if (!choices) {
     box.append("Not checked yet.");
-  } else if (choice.status === "found") {
-    const r = choice.release;
-    box.append(el("div", {}, el("strong", {}, `Substream ${r.version}`), r.prerelease ? " (prerelease)" : "",
-      r.publishedAt ? ` · published ${new Date(r.publishedAt).toLocaleDateString()}` : "", " · ",
-      el("a", { href: r.pageUrl, target: "_blank", rel: "noopener noreferrer" }, "release notes")));
-    box.append(el("div", {}, "It carries a release signature, which is checked against the maintainer's key before anything is installed."));
+  } else if (found.length) {
+    for (const system of Object.keys(SYSTEMS)) {
+      const choice = choices[system];
+      if (choice.status !== "found") {
+        box.append(el("div", {}, `${SYSTEMS[system]} TVs: no signed release with a package for them yet.`));
+        continue;
+      }
+      const r = choice.release;
+      box.append(el("div", {}, `${SYSTEMS[system]} TVs: `, el("strong", {}, `Substream ${r.version}`), r.prerelease ? " (prerelease)" : "",
+        r.publishedAt ? ` · published ${new Date(r.publishedAt).toLocaleDateString()}` : "", " · ",
+        el("a", { href: r.pageUrl, target: "_blank", rel: "noopener noreferrer" }, "release notes")));
+    }
+    box.append(el("div", { style: "margin-top:4px" }, "Releases carry a signature, which is checked against the maintainer's key before anything is installed."));
   } else {
+    const choice = choices.tizen;
     box.append(message("no-signed-release"));
     if (choice.skippedUnsigned) box.append(` ${choice.skippedUnsigned} unsigned release(s) were ignored.`);
     if ($("channel").value === "stable") {
@@ -192,7 +211,22 @@ function renderRelease() {
         el("button", { onclick: () => { $("channel").value = "prerelease"; checkRelease($("check-release")); } }, "Look for prereleases")));
     }
   }
-  if (state.localPackage) box.append(el("div", { class: "notice" }, "A local development package was given to the helper. It has no release signature; only its author and app ID are checked."));
+  if (state.localPackages.tizen || state.localPackages.webos) box.append(el("div", { class: "notice" }, "A local development package was given to the helper. It has no release signature; only its app ID, version and (for Samsung) author are checked."));
+}
+
+// LG: the Developer Mode app (from LG's app store) opens SSH and a key server while its session runs.
+function lgDeveloperModeSteps(reason) {
+  if (reason === "lg-key-server-off") {
+    return el("ol", {},
+      el("li", {}, "On the TV, open the Developer Mode app."),
+      el("li", {}, "Turn Key Server On. The app shows a passphrase: you enter it below once, for the first install."),
+      el("li", {}, "Then press “Check again”."));
+  }
+  return el("ol", {},
+    el("li", {}, "On the TV, install “Developer Mode” from LG's app store and open it."),
+    el("li", {}, "Sign in with an LG developer account (free, at webostv.developer.lge.com)."),
+    el("li", {}, "Turn Dev Mode Status On; the TV restarts. Open the Developer Mode app again and turn Key Server On."),
+    el("li", {}, "Then press “Check again”."));
 }
 
 function developerModeSteps() {
@@ -207,44 +241,61 @@ function developerModeSteps() {
 let drawnTvs = "";
 // Per TV: what the last "Check again" or install request said, shown on that TV's card.
 const tvNotes = {};
+// LG passphrases being typed, kept across redraws; dropped once an install starts.
+const passphrases = {};
 const checking = new Set();
 function renderTvs() {
-  const key = JSON.stringify([state.sdb, state.sdbDownloadable, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackage, $("channel").value, tvNotes, [...checking]]);
+  const key = JSON.stringify([state.sdb, state.sdbDownloadable, state.tvs, state.jobs, state.releases, state.localAddresses, state.localPackages, $("channel").value, tvNotes, [...checking]]);
   if (key === drawnTvs) return;
   drawnTvs = key;
   const sdb = $("sdb");
   sdb.replaceChildren();
-  const canInstall = state.sdb || state.sdbDownloadable;
-  if (!canInstall) sdb.append(el("div", { class: "notice error", style: "margin:0 0 12px" }, message("sdb-missing")));
-  else if (!state.sdb) sdb.append(el("div", { class: "muted", style: "margin:0 0 12px" }, "The first install downloads Samsung's sdb tool (about 2 MB) from download.tizen.org; Tizen Studio is not needed."));
+  const samsungTvs = state.tvs.some((tv) => tv.platform === "tizen");
+  const sdbReady = state.sdb || state.sdbDownloadable;
+  if (samsungTvs && !sdbReady) sdb.append(el("div", { class: "notice error", style: "margin:0 0 12px" }, message("sdb-missing")));
+  else if (samsungTvs && !state.sdb) sdb.append(el("div", { class: "muted", style: "margin:0 0 12px" }, "The first install on a Samsung TV downloads Samsung's sdb tool (about 2 MB) from download.tizen.org; Tizen Studio is not needed."));
   const list = $("tvs");
   list.replaceChildren();
-  if (!state.tvs.length) list.append(el("div", { class: "muted" }, "No TVs yet. Find TVs, or add one by its address (TV: Settings → General → Network → Network Status → IP Settings)."));
+  if (!state.tvs.length) list.append(el("div", { class: "muted" }, "No TVs yet. Find TVs, or add one by its address (shown in the TV's network settings)."));
   for (const tv of state.tvs) {
+    const lg = tv.platform === "webos";
+    const canInstall = lg || sdbReady;
     const job = state.jobs.filter((item) => item.ip === tv.ip).pop();
     const running = job && job.status === "running";
     const reinstall = el("input", { type: "checkbox" });
+    // LG: the key passphrase, asked for only until the helper holds the TV's key.
+    const passphrase = lg && !tv.hasKey ? el("input", { type: "text", placeholder: "e.g. A1B2C3", autocomplete: "off", spellcheck: "false", "aria-label": "Developer Mode passphrase", size: "12", oninput: (event) => { passphrases[tv.ip] = event.target.value; } }) : null;
+    if (passphrase) passphrase.value = passphrases[tv.ip] || "";
     const card = el("div", { class: "tv" },
-      el("div", { class: "tv-name" }, tv.name),
+      el("div", { class: "tv-name" }, tv.name, el("span", { class: "muted", style: "font-weight:400" }, ` · ${SYSTEMS[tv.platform] || ""}`)),
       el("div", { class: "muted" }, [tv.model, tv.os, tv.ip].filter(Boolean).join(" · ")));
     const readiness = tv.readiness;
     if (!readiness.ready) {
       const text = readiness.reason === "developer-mode-off" ? "Developer Mode is off."
         : readiness.reason === "developer-mode-other-computer" ? `Developer Mode trusts another computer (${tv.developerIp}).`
-          : "The TV does not accept installs from this computer yet.";
-      card.append(el("div", { class: "notice" }, text, developerModeSteps()));
+          : readiness.reason === "lg-developer-mode-off" ? "Developer Mode is off, or its session has run out."
+            : readiness.reason === "lg-key-server-off" ? "The Developer Mode app's Key Server is off, and this helper has no key for the TV yet."
+              : "The TV does not accept installs from this computer yet.";
+      card.append(el("div", { class: "notice" }, text, lg ? lgDeveloperModeSteps(readiness.reason) : developerModeSteps()));
     }
+    const pass = () => (passphrase ? passphrase.value.trim() : "");
     const actions = el("div", { class: "row", style: "margin-top:8px" },
-      el("button", { class: "primary", disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release") }, "Install latest release"),
-      state.localPackage ? el("button", { disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local") }, "Install local package") : null,
+      passphrase ? el("label", {}, "Passphrase from the Developer Mode app ", passphrase) : null,
+      el("button", { class: "primary", disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "release", pass()) }, "Install latest release"),
+      state.localPackages[tv.platform] ? el("button", { disabled: running || !canInstall || !readiness.ready, onclick: () => install(tv, reinstall.checked, "local", pass()) }, "Install local package") : null,
       el("button", { disabled: running || checking.has(tv.ip), onclick: () => checkAgain(tv.ip) }, checking.has(tv.ip) ? "Checking…" : "Check again"),
-      el("label", { class: "muted" }, reinstall, " Remove and reinstall (deletes Substream's saved data on this TV)"));
+      lg ? null : el("label", { class: "muted" }, reinstall, " Remove and reinstall (deletes Substream's saved data on this TV)"));
     card.append(actions);
+    if (lg && readiness.ready) {
+      card.append(el("div", { class: "muted", style: "margin-top:6px" }, tv.hasKey
+        ? "The helper holds this TV's Developer Mode key. LG removes apps installed this way when Developer Mode's session runs out: extend it in the Developer Mode app now and then."
+        : "Turn Key Server On in the Developer Mode app and type the passphrase it shows. The helper keeps the TV's key afterwards, so later installs don't ask."));
+    }
     if (job) {
       const cls = job.status === "failed" ? "notice error" : job.status === "done" ? "notice ok" : "notice";
       const text = job.status === "running" ? `${STEPS[job.step] || "Working"}…`
         : job.status === "done" ? `Installed Substream ${job.version}${job.source === "local" ? " (local package)" : ""}.${job.launched ? " It is starting on the TV." : " Open it from the TV's Apps screen."}`
-          : message(job.error) + (job.errorCode !== undefined && job.error !== "author-or-certificate" ? ` (code ${job.errorCode})` : "");
+          : message(job.error) + (job.errorCode !== undefined && job.error !== "author-or-certificate" ? ` (code ${job.errorCode})` : "") + (job.detail ? ` (the TV says ${job.detail})` : "");
       card.append(el("div", { class: cls }, text));
     }
     const note = tvNotes[tv.ip];
@@ -377,7 +428,7 @@ async function checkAgain(ip) {
     state = await call("/api/tv", { ip });
     tvNotes[ip] = { text: `Checked at ${new Date().toLocaleTimeString()}.` };
   } catch (error) {
-    tvNotes[ip] = { error: true, text: error.message === "no-samsung-tv"
+    tvNotes[ip] = { error: true, text: error.message === "no-tv"
       ? "The TV did not answer. If it is restarting, wait until its picture is back and check again."
       : message(error.message) };
   }
@@ -385,11 +436,17 @@ async function checkAgain(ip) {
   render();
 }
 
-async function install(tv, reinstall, source) {
+async function install(tv, reinstall, source, passphrase) {
+  if (tv.platform === "webos" && !tv.hasKey && !passphrase) {
+    tvNotes[tv.ip] = { error: true, text: message("lg-passphrase-required") };
+    render();
+    return;
+  }
   if (reinstall && !confirm(`Remove Substream from “${tv.name}” first? Its saved playlist, settings, favourites and resume points on the TV are deleted.`)) return;
   delete tvNotes[tv.ip];
   try {
-    await call("/api/install", { ip: tv.ip, reinstall, source, channel: $("channel").value });
+    await call("/api/install", { ip: tv.ip, reinstall, source, channel: $("channel").value, ...(passphrase ? { passphrase } : {}) });
+    delete passphrases[tv.ip];
     await refresh();
   } catch (error) {
     tvNotes[tv.ip] = { error: true, text: message(error.message) };
@@ -407,7 +464,7 @@ function checkRelease(button) {
 $("scan").addEventListener("click", (event) => withStatus(event.target, async () => {
   $("scan-status").textContent = $("sweep").checked ? "Searching (up to half a minute)…" : "Searching…";
   state = await call("/api/scan", { sweep: $("sweep").checked });
-  $("scan-status").textContent = state.tvs.length ? "" : "No Samsung TV answered. Try “Also try every address”, or add the TV by its address.";
+  $("scan-status").textContent = state.tvs.length ? "" : "No Samsung or LG TV answered. Try “Also try every address”, or add the TV by its address.";
   render();
 }));
 $("add-ip").addEventListener("click", (event) => withStatus(event.target, () => addTv($("manual-ip").value.trim())));
