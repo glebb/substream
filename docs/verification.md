@@ -182,6 +182,14 @@ narrow pairing-reset/re-pair path; it does not establish provider-command
 resolution, subtitle transfer, seek, broad codec support, or general
 network/standby and full remote/lifecycle acceptance.
 
+On 2026-12-20 the TV helper installed the published, signed v0.1.2
+`Substream.ipk` on an LG 55UT91006LA through Developer Mode's key server and
+SSH, without LG's CLI. The TV then held `org.substream.app` 0.1.2, the release
+build, in place of the personal build, and the user reported the app working
+after a settings handoff from the helper. This covers the helper's LG
+discovery, key, install and handoff paths on one model; the checks below still
+apply to the release build.
+
 Build clean and personal packages separately. Configure the official LG CLI
 using a synthetic example device name in documentation and keep actual device
 records and keys in ignored local files:

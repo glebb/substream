@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { installReadiness, isIpv4, localIpv4Networks, parseLgDescription, parseSsdpAnswer, parseTvDescription, probeTv, sweepAddresses, type TvInfo } from "./discovery.ts";
+import { installReadiness, isIpv4, isSecondScreenAnswer, mergeSsdpAnswer, localIpv4Networks, parseLgDescription, parseSsdpAnswer, parseTvDescription, probeTv, sweepAddresses, type TvInfo } from "./discovery.ts";
 
 describe("TV descriptions", () => {
   const description = {
@@ -109,6 +109,24 @@ describe("LG TVs", () => {
     expect(parseSsdpAnswer(answer("http://198.51.100.9/desc.xml"), "192.0.2.50")).toEqual({ ip: "192.0.2.50", lg: true });
     expect(parseSsdpAnswer(answer("http://user:pass@192.0.2.50/"), "192.0.2.50")).toEqual({ ip: "192.0.2.50", lg: true });
     expect(parseSsdpAnswer("HTTP/1.1 200 OK\r\nSERVER: MiniUPnPd\r\n\r\n", "192.0.2.1")).toBeUndefined();
+  });
+
+  it("prefers the second-screen description over the DIAL one, whichever answers last", () => {
+    const dial = answer("http://192.0.2.50:1331/").replace("ST: urn:lge-com:service:webos-second-screen:1", "ST: urn:dial-multiscreen-org:service:dial:1");
+    expect(isSecondScreenAnswer(answer("http://192.0.2.50:1206/"))).toBe(true);
+    expect(isSecondScreenAnswer(dial)).toBe(false);
+    const screen = { ip: "192.0.2.50", lg: true, location: "http://192.0.2.50:1206/" };
+    const dialAnswer = { ip: "192.0.2.50", lg: true, location: "http://192.0.2.50:1331/" };
+    expect(mergeSsdpAnswer(mergeSsdpAnswer(undefined, screen, true), dialAnswer, false).location).toBe(screen.location);
+    expect(mergeSsdpAnswer(mergeSsdpAnswer(undefined, dialAnswer, false), screen, true).location).toBe(screen.location);
+    expect(mergeSsdpAnswer(undefined, dialAnswer, false).location).toBe(dialAnswer.location);
+    expect(mergeSsdpAnswer(screen, { ip: "192.0.2.50", lg: false }, false)).toEqual(screen);
+  });
+
+  it("reads an LG TV's DIAL description, which names the maker just LG", () => {
+    const dial = description.replace("LG Electronics", "LG").replace("<modelName>LG Smart TV</modelName>", "<modelName>55UT91006LA.BEUSLJP</modelName>").replace("<modelNumber>55UT91006LA</modelNumber>", "<modelNumber>WEBOS</modelNumber>");
+    expect(parseLgDescription("192.0.2.50", dial)).toEqual({ platform: "webos", ip: "192.0.2.50", name: "[LG] webOS TV & more", model: "55UT91006LA.BEUSLJP", os: "webOS" });
+    expect(parseLgDescription("192.0.2.50", description.replace("LG Electronics", "LGX Corp"))).toBeUndefined();
   });
 
   it("keeps the display facts of an LG description and ignores other makers", () => {

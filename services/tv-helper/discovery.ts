@@ -124,6 +124,21 @@ export function parseSsdpAnswer(message: string, ip: string): SsdpAnswer | undef
   return answer;
 }
 
+export function isSecondScreenAnswer(message: string): boolean {
+  return /^(?:ST|NT|USN):.*lge-com:service:webos-second-screen/im.test(message);
+}
+
+/**
+ * One device's answers combined. An LG TV answers both for its second-screen
+ * service and for DIAL, each with its own description: the second-screen one
+ * names the maker and model in the usual fields, so it wins over a DIAL one,
+ * whichever arrives first.
+ */
+export function mergeSsdpAnswer(known: SsdpAnswer | undefined, answer: SsdpAnswer, secondScreen: boolean): SsdpAnswer {
+  const location = secondScreen ? answer.location ?? known?.location : known?.location ?? answer.location;
+  return { ip: answer.ip, lg: answer.lg || Boolean(known?.lg), ...(location ? { location } : {}) };
+}
+
 function ssdpRequest(target: string): string {
   return ["M-SEARCH * HTTP/1.1", `HOST: ${SSDP_ADDRESS}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', "MX: 2", `ST: ${target}`, "", ""].join("\r\n");
 }
@@ -145,11 +160,10 @@ export function ssdpSearch(timeoutMs = 3000, to?: string): Promise<SsdpAnswer[]>
     };
     socket.on("error", finish);
     socket.on("message", (message, remote) => {
-      const answer = parseSsdpAnswer(message.toString("latin1"), remote.address);
+      const text = message.toString("latin1");
+      const answer = parseSsdpAnswer(text, remote.address);
       if (!answer || (to && answer.ip !== to)) return;
-      const known = found.get(answer.ip);
-      // Keep the LG description address from whichever answer carried it.
-      found.set(answer.ip, { ip: answer.ip, lg: answer.lg || Boolean(known?.lg), ...(answer.location ?? known?.location ? { location: (answer.location ?? known?.location) as string } : {}) });
+      found.set(answer.ip, mergeSsdpAnswer(found.get(answer.ip), answer, isSecondScreenAnswer(text)));
     });
     socket.bind(0, () => {
       for (const target of to ? [LG_SEARCH_TARGET] : SEARCH_TARGETS) {
@@ -195,14 +209,17 @@ function xmlText(xml: string, tag: string): string | undefined {
 
 /** Reads the facts the helper shows from an LG TV's UPnP device description. */
 export function parseLgDescription(ip: string, xml: string): Omit<TvInfo, "sdbReachable"> | undefined {
-  if (!/LG Electronics/i.test(xmlText(xml, "manufacturer") ?? "")) return undefined;
+  // The second-screen description says "LG Electronics", the DIAL one just "LG".
+  if (!/^LG\b/i.test(xmlText(xml, "manufacturer") ?? "")) return undefined;
   const modelNumber = xmlText(xml, "modelNumber");
   const modelName = xmlText(xml, "modelName");
   return {
     platform: "webos",
     ip,
     name: xmlText(xml, "friendlyName") ?? "LG TV",
-    // LG reports a product line as modelName and the actual model as modelNumber.
+    // The second-screen description has the model as modelNumber and a product
+    // line as modelName; the DIAL one has "WEBOS" as modelNumber and the model
+    // as modelName.
     model: modelNumber && /\d/.test(modelNumber) ? modelNumber : modelName ?? "",
     os: "webOS",
   };

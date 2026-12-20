@@ -119,10 +119,10 @@ Windows and Linux can build their own executable with the same command, which is
 
 ## Not yet verified
 
-- **Anything on a real LG TV.** The LG discovery, key download, SSH install and settings handoff were built from LG's CLI (`@webos-tools/cli` 3.2.6) and tested against a local SSH server and synthetic SSDP answers and packages only. The LG TV used for the port was not reachable when this was written. In particular unchecked: the TV's SSDP answer and description format, the key server's key format, luna-send's install output, whether settings survive replacing a personal package with the release package, and `luna://com.palm.connectionmanager/getStatus` from the app.
+- **LG beyond the first real install.** On 2026-12-20 the published v0.1.2 macOS helper found an LG 55UT91006LA (webOS 25) by SSDP, took its Developer Mode key with the passphrase the TV showed, installed and launched the signed `Substream.ipk` (the TV then held version 0.1.2), and sent it settings through the handoff, which the user reported working. That TV answers for its second-screen service and for DIAL, with two different descriptions; the helper prefers the second-screen one. Still unchecked: a second install reusing the stored key, an install while the Developer Mode session has expired, the unicast and sweep fallbacks on a network that drops multicast, other LG models and webOS versions, and whether saved settings survive an in-place update from one release to the next.
 
 - The standalone executables on Windows, Linux and an Intel Mac, and the `sdb` download on a computer without Tizen Studio.
 
-- An end-to-end run against a published, signed GitHub release (none exists yet).
+- An end-to-end run against a published, signed GitHub release on a Samsung TV (done for LG on 2026-12-20).
 - Saved data surviving an in-place update, and an in-place update on Tizen 3.
 - The settings handoff on a real TV: the TV's own address lookup, the network scan from the TV, and the remote-control flow.
