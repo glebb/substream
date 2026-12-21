@@ -40,8 +40,6 @@ const privateKeys = [
   "TMDB_API_READ_ACCESS_TOKEN",
   "TMDB_API_KEY",
   "COMPANION_SERVER_URL",
-  "LIVE_SUBTITLE_RELAY_URL",
-  "LIVE_SUBTITLE_RELAY_TOKEN",
 ];
 
 /**
@@ -269,10 +267,7 @@ export function packageTizen({ personal = false } = {}) {
     const { entries, files } = readArchive(signed);
     auditWgtEntries(entries);
     if (!personal) {
-      const values = privateValues([
-        readEnvironmentFile(path.join(projectRoot, ".env")),
-        readEnvironmentFile(path.join(projectRoot, ".env.live-relay")),
-      ]);
+      const values = privateValues([readEnvironmentFile(path.join(projectRoot, ".env"))]);
       const leaked = findPrivateValues(files, values);
       if (leaked.length) throw new Error(`Clean package contains private settings (${leaked.join(", ")}); it was not saved.`);
     }

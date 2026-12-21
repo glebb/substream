@@ -139,7 +139,7 @@ describe("package audit", () => {
   });
 
   it("rejects private and build files", () => {
-    for (const entry of [".env", "dist/.env.live-relay", ".local/deployment/notes.md", "certificates/author.p12", "Debug/tizen.wgt", "tizen_web_project.yaml"]) {
+    for (const entry of [".env", "dist/.env.local", ".local/deployment/notes.md", "certificates/author.p12", "Debug/tizen.wgt", "tizen_web_project.yaml"]) {
       expect(() => auditWgtEntries([...signed, entry]), entry).toThrow(/must not be shipped/);
     }
   });

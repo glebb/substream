@@ -34,7 +34,7 @@ already downloaded code or stop playback connecting directly to the provider.
 - State: private SQLite database under `/var/lib/substream-access`.
 - Config: private `/etc/substream-access/config.json`; OAuth credentials are
   configured independently of other services.
-- Runtime: dedicated system account and service; no relay or bot dependency.
+- Runtime: dedicated system account and service; no bot dependency.
 
 Google callbacks require state, a browser-bound secure flow cookie, PKCE and a
 nonce. Session cookies are Secure, HttpOnly, SameSite=Lax and host-only; they

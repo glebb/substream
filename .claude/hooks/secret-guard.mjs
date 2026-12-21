@@ -6,7 +6,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const projectRoot = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 
-// Root-level directories that hold private deployment notes, relay state or keys.
+// Root-level directories that hold private deployment notes, former relay state or keys.
 const privateRootDirs = new Set([".local", ".live-subtitle-relay", ".companion-certs"]);
 
 function isSecretName(name) {

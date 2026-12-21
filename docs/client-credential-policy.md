@@ -35,14 +35,12 @@ Substream service. Public release bundles must contain no personal defaults.
 ## Separate service authentication
 
 Google login and the access service necessarily process Google identity,
-sessions, source IPs and temporary grants. Companion pairing and subtitle-relay
-sessions use their own service-specific authentication. These are distinct
-from provider/API credentials; do not reuse provider/API keys as service tokens.
+sessions, source IPs and temporary grants. Companion pairing uses its own
+service-specific authentication. These are distinct from provider/API
+credentials; do not reuse provider/API keys as service tokens.
 
 Companion playback messages carry the allowed provider identifiers and display
-metadata, not credential-bearing stream URLs or the client's settings. A
-subtitle relay may use its own independently provisioned private server
-configuration; it must not obtain provider credentials from client settings.
+metadata, not credential-bearing stream URLs or the client's settings.
 
 Existing isolated local development previews may explicitly use a local
 provider proxy, and private personal builds may embed operator-provided
@@ -57,12 +55,12 @@ catalogue belong to the TV, and provider, TMDb and OpenSubtitles requests go
 directly from that TV to the intended service. LG companion pairing and receiver
 commands use separate service authentication and credential-safe provider
 identifiers; the TV resolves those identifiers against its own saved playlist.
-LG live subtitle relay remains disabled. Network or codec failures do not
+Network or codec failures do not
 authorize forwarding credentials through a server.
 
 The clean LG package (`npm run package:webos`, also published in each release
 as `Substream.ipk`) ignores `.env` defaults, and its packaging fails if any
-value of the private `.env` / `.env.live-relay` settings appears in the
+value of the private `.env` settings appears in the
 package, reporting only the setting's name. Explicit personal LG commands
 may embed operator-provided playlist/OpenSubtitles/TMDb defaults under the
 existing private-personal-build allowance above. Those `.ipk` files contain
@@ -83,13 +81,13 @@ package auditing rejects `.env` and `.local` records. See [LG setup](../webos/RE
 
 ## Samsung Tizen packaged builds and signing
 
-The clean Tizen package (`npm run package:tizen`, also published as a ready-signed release) uses public build mode and ignores `.env` defaults. Its packaging rejects `.env`, `.local`, certificate and old build files, and fails if any value of the private `.env` / `.env.live-relay` settings appears in the package, reporting only the setting's name. Explicit personal Tizen packages may embed operator-provided defaults under the private-personal-build allowance above; they go to the ignored `tizen/personal-packages/`, contain recoverable credentials and must not be published. Tizen Studio's `tizen` and `sdb` receive only an allowlist of runtime environment variables.
+The clean Tizen package (`npm run package:tizen`, also published as a ready-signed release) uses public build mode and ignores `.env` defaults. Its packaging rejects `.env`, `.local`, certificate and old build files, and fails if any value of the private `.env` settings appears in the package, reporting only the setting's name. Explicit personal Tizen packages may embed operator-provided defaults under the private-personal-build allowance above; they go to the ignored `tizen/personal-packages/`, contain recoverable credentials and must not be published. Tizen Studio's `tizen` and `sdb` receive only an allowlist of runtime environment variables.
 
 Packages are signed with a deliberately public community author key (see [certificates](../certificates/README.md)). A package signature therefore identifies the app, not a trusted publisher: anyone holding the public key can sign a package that a TV accepts as a Substream update, and that update could read the credentials saved on that TV. Installation requires the TV's Developer Mode and comes from its configured Host PC address, an IP check rather than authentication. Do not describe the signature as protection for saved credentials; tell users to install only packages built from this repository or downloaded from its releases. `SHA256SUMS` checks download integrity, not who published it. Releases also carry `SHA256SUMS.sig`, the maintainer's Ed25519 signature over the release tag and `SHA256SUMS`, checked against the pinned key in `certificates/substream-release-signing.pub`. Installers must verify it and refuse unsigned releases. It identifies the publisher of a download; it does not stop another package signed with the public author key from being installed on a Developer Mode TV.
 
 ## Android packaged builds and deployment tooling
 
-Android settings and catalogue remain device-owned. Runtime provider/API requests use a native HTTP(S) bridge that connects from the device directly to the requested host; Media3 requests provider media from the device. Android companion authentication remains separate from provider/API credentials, and live subtitle relay is disabled. This routing must be checked with synthetic credentials whenever it changes.
+Android settings and catalogue remain device-owned. Runtime provider/API requests use a native HTTP(S) bridge that connects from the device directly to the requested host; Media3 requests provider media from the device. Android companion authentication remains separate from provider/API credentials. This routing must be checked with synthetic credentials whenever it changes.
 
 Explicit personal Android packaging and emulator deployment use the same private-build allowance. The `.env` defaults are compiled into a private, ignored APK for local testing, and are recoverable from that APK. Vite receives the personal build inputs; Gradle and ADB receive only an allowlist of tool environment variables, with raw output suppressed. Clean Android assets and APKs use public build mode and are kept separate from the private build workspace. Do not publish or distribute the personal APK. Local Android WebView storage is not a secret vault.
 

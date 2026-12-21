@@ -10,7 +10,7 @@ WorkingDirectory=/opt/substream-access/current
 Environment=SUBSTREAM_ACCESS_CONFIG_FILE=/etc/substream-access/config.json
 Environment=SUBSTREAM_PORTAL_PORT=8792
 Environment=SUBSTREAM_AUTH_PORT=8791
-ExecStart=/opt/live-subtitle-relay/node/bin/node /opt/substream-access/current/services/substream-access/main.ts
+ExecStart=/opt/substream-node/bin/node /opt/substream-access/current/services/substream-access/main.ts
 Restart=on-failure
 RestartSec=3
 UMask=0077

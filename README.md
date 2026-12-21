@@ -6,12 +6,11 @@ Live TV currently requires an Xtream-compatible `get.php` source. It browses Fin
 
 ![Substream home screen](docs/images/substream-home.png)
 
-The UI and navigation are shared across platforms. Runtime ports select browser, Tizen, webOS and Android adapters; companion control and subtitle relay routing have independent enablement. Android debug APKs have been built locally; physical Mi Box compatibility and playback remain unverified. See [shared architecture](docs/cross-platform-architecture.md) and the [Mi Box build guide](docs/mi-box-port-plan.md).
+The UI and navigation are shared across platforms. Runtime ports select browser, Tizen, webOS and Android adapters; companion control is optional and has its own enablement. Android debug APKs have been built locally; physical Mi Box compatibility and playback remain unverified. See [shared architecture](docs/cross-platform-architecture.md) and the [Mi Box build guide](docs/mi-box-port-plan.md).
 
 ## Features
 
 - **Live TV:** browse Finnish Xtream categories, see current and next programme information, and play streams with embedded subtitles when the provider and device support them.
-- **Tizen live subtitle relay:** relay-enabled personal Tizen builds route Finnish channels through one upstream for video and dynamic DVB subtitle discovery, including unmarked channels. Legacy Multi-Sub routing remains available. Run it locally with `npm run relay:personal`; the Mac must stay awake. Hosted HTTPS playback was accepted on Tizen on 2026-10-03; current deployment records stay in ignored local notes. For hosted playback the Mac relay is not needed.
 - **VOD library:** browse and search M3U or Xtream movie and series catalogues, view TMDb details and artwork, and select episodes for playback. Series playback can continue to the next episode.
 - **Local video files:** open one video from the browser without configuring IPTV, review filename-based details, then play on the computer or stage it for a paired TV. Release filenames with explicit season/episode markers automatically search OpenSubtitles in the preferred language. SRT/WebVTT subtitles can also be attached locally and shared with the active TV session. TV playback uses ffmpeg/ffprobe on the companion computer to prepare incompatible files as H.264 MP4 before streaming, preserving supported audio such as E-AC-3 5.1.
 - **Playback and subtitles:** resume VOD playback, skip forward or back, adjust aspect mode, subtitle size and timing, and choose a preferred subtitle language.
@@ -54,8 +53,7 @@ ignored `webos/personal-packages/` directory. See [LG setup and installation](we
 Audio, embedded subtitles and codecs depend on what the TV exposes. LG
 companion pairing, staged H.264/AAC MP4 playback/stop, and pairing reset/re-pair
 passed a physical smoke check on 2026-10-10. Provider commands, subtitles, seek
-and broader device acceptance remain pending; the Samsung live subtitle relay
-remains disabled on LG.
+and broader device acceptance remain pending.
 
 ## Android TV and Xiaomi Mi Box S
 
@@ -82,7 +80,7 @@ Copy [`.env.example`](.env.example) to the ignored `.env`. Personal commands req
 npm run dev:personal
 ```
 
-This starts Vite with personal defaults and the trusted-LAN VOD/local-file companion; Ctrl+C stops both. The live subtitle relay is a separate process started with `npm run relay:personal`; `dev:personal` does not start it. Personal builds embed credentials in the client bundle. Anyone with the bundle can recover them: never share or commit personal builds, `.env`, playlist URLs, tokens, or signed media URLs. UI-entered configuration is stored locally on the device; it is not a secret vault.
+This starts Vite with personal defaults and the trusted-LAN VOD/local-file companion; Ctrl+C stops both. Personal builds embed credentials in the client bundle. Anyone with the bundle can recover them: never share or commit personal builds, `.env`, playlist URLs, tokens, or signed media URLs. UI-entered configuration is stored locally on the device; it is not a secret vault.
 
 Standard builds do not embed provider/API credentials. Standard browser builds may embed `COMPANION_SERVER_URL`; clean Tizen/LG/Android packages and public browser builds ignore `.env` defaults. Development proxies stay isolated to local tooling. Distributed apps must preserve the [client credential boundary](docs/client-credential-policy.md).
 
@@ -138,9 +136,6 @@ The hosted web app uses temporary IP-bound access links created from the indepen
 | `npm run preview:chromium47` | Docker-based legacy UI preview; append `-- stop` to clean up |
 | `npm run preview:chromium47:personal` | Preview with private `.env` defaults |
 | `npm run inspect:m3u` | Fetch the configured private playlist and print a credential-safe summary |
-| `npm run relay:personal` | Allowlist Finnish and legacy Multi-Sub channels and run the separate local subtitle relay using private `.env` / `.env.live-relay` |
-| `npm run relay:test` | Synthetic relay protocol, server, decoder and client tests |
-| `npm run relay:smoke` / `npm run relay:local` | Synthetic FFmpeg packaging / complete local relay pipeline checks |
 
 Build commands also have `:personal` variants. See [package.json](package.json) for the complete script list. `build:tizen` output is not an installable package; use `package:tizen`.
 
@@ -156,8 +151,6 @@ Build commands also have `:personal` variants. See [package.json](package.json) 
 - [Verification](docs/verification.md): automated checks, legacy preview, and device smoke tests.
 - [Embedded live subtitles](docs/live-dvb-subtitles.md): decoder limits and provider diagnostics.
 - [Local-file playback](docs/local-file-playback.md): file ownership, subtitles, computer-to-TV streaming and limitations.
-- [Live subtitle relay](docs/live-subtitle-relay.md): automatic Multi-Sub routing, local setup and recovery.
-- [Subtitle relay deployment](docs/live-subtitle-relay-deployment.md): generic hosted setup, update workflow and validation; actual deployment records stay local.
 - [Mi Box Android build and port status](docs/mi-box-port-plan.md): prerequisites, APK commands, USB installation, and remaining device acceptance.
 
 TMDb supplies metadata and artwork; Substream is not endorsed or certified by TMDb. Keep the required TMDb attribution visible when distributing the app. OpenSubtitles is an external service; Substream is not affiliated with or endorsed by it.

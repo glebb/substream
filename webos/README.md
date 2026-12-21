@@ -93,7 +93,7 @@ LG supports pairing, provider playback commands, and receiving browser-staged
 local-media sessions. The TV resolves provider identifiers against its own
 saved playlist and builds provider stream URLs locally. The companion receives
 no playlist credentials or provider stream URLs. The LG app has no TV-side file
-picker, and the Samsung live subtitle relay remains disabled.
+picker.
 
 Set `LG_WEBOS_DEVICE` in the ignored `.env` if the generic deployment command
 should use a default registered target. For example, the value may be the
@@ -122,8 +122,8 @@ publishes that file. Both clean commands work without a TV target; packaging
 requires the official CLI. The package command audits the IPK's application
 archive: it rejects `.env` / `.env.*` and `.local` / `.local.*` path
 components, requires the app ID and version to match, and refuses a clean
-package that contains any value of the private `.env` / `.env.live-relay`
-settings, naming only the setting.
+package that contains any value of the private `.env` settings, naming only
+the setting.
 
 For the private personal package, use the explicit personal commands:
 
@@ -220,8 +220,7 @@ error. Pairing reset produced a fresh code while the receiver stayed connected
 and unpaired. Re-pairing with that code accepted a new sequence-1 local-play
 command and played a second synthetic file without error; a second reset left a
 fresh code visible. The personal playlist also loaded 18 live categories
-directly, and a 1080p live stream produced picture and sound. The Samsung live
-subtitle relay remains disabled.
+directly, and a 1080p live stream produced picture and sound.
 
 Also confirmed on 2026-10-10: a provider MKV episode that failed in the
 browser MP4 remux path played through the LG native pipeline. After installing

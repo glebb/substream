@@ -42,7 +42,6 @@ describe("application runtime composition", () => {
       supportsLocalMediaPicker: false,
       directGuideRequests: true,
       supportsCompanion: true,
-      supportsLiveRelay: false,
       supportsInAppLiveSubtitles: false,
       supportsBufferedVodStreaming: true,
       companionLocalMediaTransport: "hls",
@@ -56,7 +55,7 @@ describe("application runtime composition", () => {
     const runtime = createAppRuntime();
     expect(runtime.platform).toBe("android");
     expect(runtime.interactionProfile).toBe("tv");
-    expect(runtime.capabilities).toMatchObject({ nativeVideoSurface: true, tvInput: true, supportsLocalMediaPicker: false, supportsLiveRelay: false });
+    expect(runtime.capabilities).toMatchObject({ nativeVideoSurface: true, tvInput: true, supportsLocalMediaPicker: false });
     expect(runtime.playbackFactory.constructor.name).toBe("AndroidPlaybackPlayerFactory");
   });
   it("keeps TV interaction profile independent from platform capabilities", () => {

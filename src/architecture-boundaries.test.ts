@@ -85,10 +85,10 @@ describe("shared architecture boundaries", () => {
   it("keeps app screens behind runtime and playback contracts", () => {
     const violations: string[] = [];
     const forbiddenIdentifiers = new Set([
-      "isTizenRuntime", "isTizenAvPlayAvailable", "TizenAvPlayPlayer", "TizenLiveRelayPlayer", "HtmlVideoPlayer",
+      "isTizenRuntime", "isTizenAvPlayAvailable", "TizenAvPlayPlayer", "HtmlVideoPlayer",
       "isWebOsRuntime", "WebOsHtmlVideoPlayer", "WebOsPlaybackPlayerFactory", "PalmSystem",
     ]);
-    const concretePlayerPath = /\/platform\/(?:tizen\/(?:avplay-player|live-relay-player)|browser\/html-video-player|webos\/(?:runtime|html-video-player|player-factory))(?:\.ts)?$/;
+    const concretePlayerPath = /\/platform\/(?:tizen\/avplay-player|browser\/html-video-player|webos\/(?:runtime|html-video-player|player-factory))(?:\.ts)?$/;
     for (const path of productionFiles(resolve(sourceRoot, "app"))) {
       const file = parse(path);
       for (const item of moduleSpecifiers(file)) {

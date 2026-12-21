@@ -8,7 +8,7 @@ export interface LiveDvbTsScannerOptions {
   maxOutputPes?: number;
 }
 
-/** Bounded MPEG-TS scanner shared by browser, Tizen and relay adapters. */
+/** Bounded MPEG-TS scanner shared by browser and Tizen adapters. */
 export class LiveDvbTsScanner {
   private readonly maxInputBytes: number;
   private readonly maxOutputPes: number;

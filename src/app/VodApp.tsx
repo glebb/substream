@@ -45,9 +45,7 @@ import "./app.css";
 import { CompanionPanel } from "./CompanionPanel.tsx";
 import { createBrowserSearchClient, searchSafeRecords, toVodCatalogItem, type SafeSearchRecord } from "../application/integrations/search-catalog.ts";
 import { CompanionConnectionError, getCompanionConnection, redeemCompanionCode, sendCompanionPlayback, stageLocalMedia, sendLocalCompanionPlayback, sendStopLocalCompanionPlayback, stopLocalMedia, getLocalMediaUploadStatus, getLocalMediaSubtitle, publishLocalMediaSubtitle, companionLocalMediaUrl, renewLocalMediaLease, reportLocalMediaState, isLanCompanionAddress, type BrowserCompanionConnection, type CompanionPlaybackSelection, type CompanionLocalPlayback, type CompanionLocalSubtitle, type LocalMediaUploadStatus } from "../platform/companion/client.ts";
-import { LiveRelaySettings } from "./LiveRelaySettings.tsx";
 import { LiveCountrySettings } from "./LiveCountrySettings.tsx";
-import { type NormalizedLiveRelayConfig } from "../platform/live-relay/config.ts";
 import { createAbortController } from "../platform/abort-controller.ts";
 import { LanguageContext, Localized, translate, type UiLanguage } from "./language.tsx";
 import { LocalMediaSource, classifyLocalFilename, localDisplayTitle, localSubtitleQuery, probeLocalDuration } from "../platform/browser/local-media-source.ts";
@@ -166,7 +164,7 @@ export type VodAppProps = { onMainMenu(): void; onPlaylistSetup(): void; setting
 
 export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, localSource = null, onChooseLocalFile, browserCompanions, setBrowserCompanions, selectedTvDeviceId, setSelectedTvDeviceId }: VodAppProps) {
   const runtime = useRuntime();
-  const { companionDeviceLabel, companionServerUrl, saveCompanionDeviceLabel, saveCompanionServerUrl, clearSavedPlaylistUrl, loadPlaylistUrl, savePlaylistUrl, clearSavedOpenSubtitlesSettings, loadOpenSubtitlesApiKey, saveOpenSubtitlesApiKey, clearSubtitleTimingOffsets, loadSubtitleTimingOffset, saveSubtitleTimingOffset, clearSubtitlePreferences, loadSubtitlePreferences, saveLastSubtitleLanguage, saveSubtitleFontSize, saveSubtitleLanguagePreference, clearCatalogClearedMarker, markCatalogCleared, wasCatalogCleared, clearFavouriteGroups, hasSavedFavouriteGroupIds, loadFavouriteGroupIds, saveFavouriteGroupIds, setFavouriteGroup, clearPlaybackProgress, loadPlaybackHistory, removePlaybackProgress, savePlaybackProgress, clearSavedTmdbCredentials, loadTmdbCredentials, saveTmdbCredentials, clearLiveRelayConfig, loadLiveRelayConfig, saveLiveRelayConfig, clearLiveCountries, loadBufferedVodStreaming, saveBufferedVodStreaming } = useMemo(() => createDeviceSettings(runtime.preferences), [runtime.preferences]);
+  const { companionDeviceLabel, companionServerUrl, saveCompanionDeviceLabel, saveCompanionServerUrl, clearSavedPlaylistUrl, loadPlaylistUrl, savePlaylistUrl, clearSavedOpenSubtitlesSettings, loadOpenSubtitlesApiKey, saveOpenSubtitlesApiKey, clearSubtitleTimingOffsets, loadSubtitleTimingOffset, saveSubtitleTimingOffset, clearSubtitlePreferences, loadSubtitlePreferences, saveLastSubtitleLanguage, saveSubtitleFontSize, saveSubtitleLanguagePreference, clearCatalogClearedMarker, markCatalogCleared, wasCatalogCleared, clearFavouriteGroups, hasSavedFavouriteGroupIds, loadFavouriteGroupIds, saveFavouriteGroupIds, setFavouriteGroup, clearPlaybackProgress, loadPlaybackHistory, removePlaybackProgress, savePlaybackProgress, clearSavedTmdbCredentials, loadTmdbCredentials, saveTmdbCredentials, clearLiveCountries, loadBufferedVodStreaming, saveBufferedVodStreaming } = useMemo(() => createDeviceSettings(runtime.preferences), [runtime.preferences]);
   const companion = useCompanion();
   const { language, setLanguage } = useContext(LanguageContext);
   const catalogue = runtime.catalogue;
@@ -311,7 +309,6 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
   const [settingsConfirmation, setSettingsConfirmation] = useState<SettingsConfirmation | null>(null);
   const [settingsStatus, setSettingsStatus] = useState("");
   const [bufferedVodStreaming, setBufferedVodStreaming] = useState(() => loadBufferedVodStreaming());
-  const [liveRelayConfig, setLiveRelayConfig] = useState<NormalizedLiveRelayConfig | null>(loadLiveRelayConfig);
   const [editingCompanionServer, setEditingCompanionServer] = useState(false);
   const [editingUiLanguage, setEditingUiLanguage] = useState(false);
   const uiLanguageControlRef = useRef<HTMLElement | null>(null);
@@ -2101,7 +2098,6 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
           apiKeyEditorOpen: showSettingsApiKeyEditor,
           hasSubtitleKey,
           companionControlsVisible: isTvProfile && runtime.capabilities.supportsCompanion,
-          liveRelayControlsVisible: isTvProfile && runtime.capabilities.supportsLiveRelay,
           vodBufferingControlsVisible: runtime.capabilities.supportsBufferedVodStreaming,
         });
         const visibleOrder = order.filter((controlKey) => {
@@ -3553,8 +3549,6 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
         setSettingsStatus("Local VOD catalogue cleared. Your saved playlist setting is unchanged.");
       } else {
         clearSavedPlaylistUrl();
-        clearLiveRelayConfig();
-        setLiveRelayConfig(null);
         clearSavedOpenSubtitlesSettings();
         clearSavedTmdbCredentials();
         setTmdbCredentials({ readAccessToken: "", apiKey: "" });
@@ -3973,7 +3967,6 @@ export function VodApp({ onMainMenu, onPlaylistSetup, settingsOnOpen = false, lo
             </div>
           </section>
           {isTvProfile && runtime.capabilities.supportsCompanion && <CompanionPanel editingServer={editingCompanionServer} onEditingServerChange={setEditingCompanionServer} remoteMode={isTvProfile} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
-          {isTvProfile && runtime.capabilities.supportsLiveRelay && <LiveRelaySettings config={liveRelayConfig} language={language} onSave={(config) => { const saved = saveLiveRelayConfig(config); setLiveRelayConfig(saved); setSettingsStatus("Live subtitle relay settings saved."); }} onRemove={() => { clearLiveRelayConfig(); setLiveRelayConfig(null); setSettingsStatus("Saved live subtitle relay settings removed."); }} registerControl={registerSettingsControl} focusClass={settingsFocusClass} />}
           {!isTvProfile && <section className="settings-section">
             <h3>TV connection</h3>
             <p className="hint">Pair each TV once, then choose the named target before sending playback. On Vite development, an empty relay address uses the local /api proxy.</p>

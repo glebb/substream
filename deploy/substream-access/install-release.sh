@@ -12,7 +12,7 @@ id substream-access >/dev/null 2>&1 || { echo "substream-access account is missi
 [ -r /etc/substream-access/config.json ] || { echo "private service config is unavailable" >&2; exit 1; }
 [ "$(stat -c '%a' /etc/substream-access/config.json)" = 600 ] || { echo "private service config must have mode 0600" >&2; exit 1; }
 [ "$(stat -c '%U' /etc/substream-access/config.json)" = substream-access ] || { echo "private service config must belong to substream-access" >&2; exit 1; }
-node_bin=/opt/live-subtitle-relay/node/bin/node
+node_bin=/opt/substream-node/bin/node
 [ -x "$node_bin" ] || { echo "Node 24.21+ runtime is unavailable" >&2; exit 1; }
 node_version=$("$node_bin" --version)
 python3 - "$node_version" <<'PY'

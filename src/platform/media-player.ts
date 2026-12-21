@@ -171,9 +171,6 @@ export interface MediaPlayer {
   getPlaybackDiagnostics?(): string;
   getLiveAudioLanguageStatus?(): string;
   getLiveDvbSubtitleStatus?(): string;
-  getLiveSubtitleServiceStatus?(): string;
-  getRelayDiagnostics?(): string;
-  isSubtitleTimingTestPlayer?(): boolean;
   /** Lists embedded audio tracks when the playback engine makes them available. */
   getAudioTracks?(): AudioTrack[];
   /** Selects a previously listed audio track. Returns false when unsupported or rejected. */
@@ -225,24 +222,7 @@ export interface DirectPlayerRequest {
   onSubtitleCue?: (text: string) => void;
 }
 
-export interface RelayPlayerRequest {
-  container: HTMLElement;
-  config: import("./live-relay/config.ts").LiveRelayConfig;
-  channelId: string;
-  preferredLanguage?: string;
-  mediaToPlayheadOffsetMs?: number;
-}
-
-/** Marker contract for a relay-backed live player with asynchronous startup and close. */
-export interface RelayMediaPlayer extends MediaPlayer {
-  start(): Promise<void>;
-  close(): Promise<void>;
-  getRelayDiagnostics?(): string;
-  getRelaySubtitleStatus?(): string;
-}
-
 /** Platform adapter chooses a player based on its native surface and capabilities. */
 export interface PlaybackPlayerFactory {
   createDirect(request: DirectPlayerRequest): MediaPlayer | null;
-  createRelay?(request: RelayPlayerRequest): RelayMediaPlayer | null;
 }

@@ -31,7 +31,7 @@ settings. The explicit `build:webos:personal` and `package:webos:personal`
 commands embed the configured client defaults and write to ignored private
 directories. Keep that personal `.ipk` private. In either build, provider,
 OpenSubtitles, and TMDb requests must remain direct from the TV to their intended
-services; do not route those credentials through companion or relay services.
+services; do not route those credentials through companion services.
 See [LG packaging](../webos/README.md) for the command and output paths.
 
 ## Chromium 47 CSS check
@@ -82,9 +82,6 @@ Choose the rows affected by a change; automated fixtures cover many of these bou
 | LAN companion | Multiple named TVs remain isolated; browser target selection reaches only the selected TV; reconnect preserves pairing; pairing reset and re-pair work; matching movie/episode commands work; TLS/self-signed trust succeeds on target hardware; stopping `dev:personal` stops both services |
 | Live TV | Cached categories/channels, missing EPG, current/next programme changes, rapid tuning, endpoint behavior, retry, live buffer when available, and return focus |
 | SkyShowtime guide | Replacement is authoritative even when empty/failed; no provider EPG or DNA fallback; old caches without replacement provenance are ignored; TV requests are direct and hosted browser requests use `/public/nordic-epg` without a companion; deadline, retry and twelve-minute feed refresh work |
-| Live subtitle relay | Dynamic DVB detection for Finnish live channels in relay-enabled TV builds; credential-free public output; pinned startup and acknowledgement; captions/languages/off; two bounded reconnects; old-session teardown before replacement or direct fallback |
-
-Use alternate ports for relay tests when an existing development/TV session is active.
 
 Pairing-reset tests must cover an in-flight old poll, sequence-1 delivery after
 reset, a failed reset retaining the existing sequence, and disabling or changing
@@ -117,31 +114,11 @@ On a Samsung TV, open a Finnish channel (`FI:` name) on the HLS source. The stat
 
 Record the model, Tizen version, channel resolution and anything that fails. Generated streams with generated DVB subtitles are suitable for steps 1–3 when the provider is unavailable.
 
-## Hosted live subtitle relay
-
-Use [local setup](live-subtitle-relay.md) or the [deployment guide](live-subtitle-relay-deployment.md), depending on the environment. This is separate from the trusted-LAN companion.
-
-```sh
-npm run relay:test
-npm run relay:smoke
-npm run relay:local
-```
-
-The synthetic pipeline checks a single source connection, three-chunk pinned startup, authenticated playback acknowledgement, rolling handoff, cue/PNG timing, language/off, heartbeat and teardown. Request tests simulate a pause longer than 20 seconds, idle-window reset and the 90-second body timeout. Controller tests cover retry/fallback, stale events and cleanup ordering. These checks do not verify AVPlay or UI recovery on hardware.
-
-For a local personal TV check, start `npm run relay:personal` with matching local defaults and install a freshly prepared/signed personal package. For a hosted check, preserve the hosted HTTPS defaults and use the deployment guide; the Mac relay is unnecessary. Refresh the private relay allowlist to include all Finnish IDs. Confirm unmarked MTV Viihde and Sky Showtime feeds use the relay, and usable DVB tracks appear dynamically from that same upstream. Verify no provider-media preflight occurs, channels without usable subtitles retain relay video, relay opt-out stays direct, and session requests contain IDs rather than provider URLs. Test saved override/opt-out precedence separately. Never expose personal credentials in screenshots or public builds.
-
-Check `progress=local`, `ack=confirmed`, advancing `playheadMs`, `bufferEvents`, captions/language/off, audio selection and normal/fullscreen placement. Induce a source or service interruption: after established playback, the app should show `Subtitle relay · Reconnecting…`, close the old session, open a fresh session and reset subtitle timing. It permits two reconnect attempts per selected channel before direct fallback; changing channel or Retry resets the budget. Initial setup failure falls back after cleanup, and a failed close must prevent replacement playback. Rapid channel changes/exit during recovery must not leave an obsolete session or native player active. Fallback must not start an extra provider TS audio-language probe.
-
-Mac logs report `inputIdleMs` and fixed failure reasons such as `upstream-ended` or `upstream-idle-timeout`. Record sanitized outcomes without URLs, tokens, capability paths or transport payloads. Avoid a second real provider stream while testing an active TV session unless account capacity is known.
-
-Historical local and hosted Tizen playback was accepted on 2026-10-03. It establishes basic HTTPS trust/playback for those installed builds. A fresh personal package was subsequently reported installed after the architecture refactor, but physical-TV playback acceptance remains pending. Measured cue accuracy/drift, detailed recovery/control checks and a sustained soak remain outstanding; keep `clock=unverified` until measured. See [deployment](live-subtitle-relay-deployment.md) for generic host setup; actual deployment records stay in ignored local notes. A successful process healthcheck does not prove upstream channel availability.
-
 ## Physical-TV release check
 
 Prepare, sign, collect and install the correct target using [the Tizen guide](../tizen/README.md). Previous targets were UE75MU8005 (Tizen 3) and QE65Q70AATXXH (Tizen 6); record the actual model, firmware, build and results for each run.
 
-1. Confirm startup, migration/retry, offline Home, and repeated Live/VOD round trips with companion and subtitle relay disabled. Enable each integration separately and repeat outage/recovery checks.
+1. Confirm startup, migration/retry, offline Home, and repeated Live/VOD round trips with companion disabled. Enable each integration separately and repeat outage/recovery checks.
 2. Navigate Search, lists, sorting, pages, series episodes, Settings and confirmations using only the remote. Check red-key registration, held-key release, focus restoration and response time.
 3. Verify VOD AVPlay sizing, loading/buffering/error states, play/pause, seek, aspect, resume and subtitle overlays. Check hidden/visible fullscreen controls separately.
 4. Tune representative live streams, switch rapidly and leave during loading. Run a sustained playback/switching soak. Check EPG failure does not block tuning and live playback writes no Continue Watching entry.
@@ -156,9 +133,9 @@ No physical Mi Box result is recorded yet. A locally produced debug APK and pass
 
 1. Install the clean debug APK from USB using the [Mi Box installation steps](mi-box-port-plan.md#usb-installation). Confirm its launcher entry and first launch. Enter only test settings on the box; keep any personal APK off shared media.
 2. Using only the remote, navigate Home, Search, Settings, categories, details, episodes and playback. Check D-pad, OK, Back, text entry, focus recovery, repeated keys and visible action controls for favourites. Test the actual box's CSS viewport, native video bounds and overlays in preview and fullscreen.
-3. With companion and relay disabled, import a synthetic or otherwise authorized test catalogue; reopen the app and verify settings, favourites, unknown-entry classification evidence and VOD resume persist. Try a playlist larger than 16 MiB separately; the current Android request bridge cannot import it as one response.
+3. With companion disabled, import a synthetic or otherwise authorized test catalogue; reopen the app and verify settings, favourites, unknown-entry classification evidence and VOD resume persist. Try a playlist larger than 16 MiB separately; the current Android request bridge cannot import it as one response.
 4. Play known H.264/AAC HLS, MPEG-TS and MP4 samples, then test live channel changes, VOD seek/resume, audio tracks and external/embedded subtitles. Record 4K, HEVC, HDR and surround-audio outcomes separately. Do not infer codec or DVB subtitle support from the APK or emulator.
-5. Test network loss/recovery, app Home/background/foreground, sleep/wake, repeated channel changes, playback exit and an extended session. Check native player release and audio-focus behavior. Confirm Android's unavailable subtitle timing/styling and live relay controls are not presented as working features.
+5. Test network loss/recovery, app Home/background/foreground, sleep/wake, repeated channel changes, playback exit and an extended session. Check native player release and audio-focus behavior. Confirm Android's unavailable subtitle timing/styling controls are not presented as working features.
 6. If companion pairing or local-media receiving is enabled, test pairing, provider selection resolution, one staged synthetic file, stop/reconnect and helper outage separately. Inspect synthetic destinations and payloads to confirm provider/API credentials remain on the device and go only to their intended hosts.
 7. For an update check, increment `versionCode`, sign with the same key, install over the existing app from USB and verify retained data. A debug APK and a differently signed release APK cannot update each other in place.
 
@@ -232,7 +209,7 @@ On the TV, verify:
    against the TV's saved playlist remain to be checked. Stage a local subtitle
    and check seek. Pairing reset/re-pair passed on 2026-10-10; repeat only if
    another reset implementation changes. Confirm the TV has no local-file
-   picker and the Samsung live subtitle relay remains unavailable. Check that
+   picker. Check that
    provider credentials go only to the provider, OpenSubtitles credentials only
    to OpenSubtitles, and TMDb credentials only to TMDb, with synthetic values
    when inspecting request destinations and retry paths.

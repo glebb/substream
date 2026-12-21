@@ -34,10 +34,9 @@ describe("remote dashboard navigation", () => {
       "back", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-input", "api-key-show", "api-key-save", "api-key-cancel", "remove-api-key",
       "tmdb-token-input", "tmdb-key-input", "tmdb-show", "tmdb-save", "tmdb-cancel", "companion-url", "companion-start", "clear-catalog", "reset-all",
     ]);
-    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, liveRelayControlsVisible: true, companionControlsVisible: true })).toEqual([
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, companionControlsVisible: true })).toEqual([
       "back", "ui-language", "playlist", "live-countries-edit", "subtitle-language", "api-key-edit", "tmdb-token-input", "tmdb-key-input", "tmdb-show", "tmdb-save", "tmdb-cancel",
       "companion-enabled", "companion-url", "companion-start",
-      "relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove",
       "clear-catalog", "reset-all",
     ]);
     expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, vodBufferingControlsVisible: true }).slice(0, 6)).toEqual([
@@ -49,7 +48,7 @@ describe("remote dashboard navigation", () => {
   });
 
   it("opens Settings on the first essential control, not on an optional service", () => {
-    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, companionControlsVisible: true, liveRelayControlsVisible: true })[1]).toBe(SETTINGS_FIRST_CONTROL);
+    expect(settingsControlOrder({ confirmationOpen: false, apiKeyEditorOpen: false, hasSubtitleKey: false, companionControlsVisible: true })[1]).toBe(SETTINGS_FIRST_CONTROL);
   });
 
   it("turns title-list pages from the first and last rows", () => {

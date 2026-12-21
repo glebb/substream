@@ -1,7 +1,7 @@
 .env
 .env.*
 !.env.example
-!.env.live-relay.example
+# Former live subtitle relay state; the feature is gone but old copies stay private
 .live-subtitle-relay/
 .companion-certs/
 .tizen-devices.local

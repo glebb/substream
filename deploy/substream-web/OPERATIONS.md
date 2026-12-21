@@ -57,7 +57,7 @@ service. Routine release switches need no Nginx reload.
 Keep config, databases and restricted backups outside release directories.
 Code rollback must preserve private configuration and durable state. Do not
 reactivate a retired bot integration when selecting an earlier release.
-Keep unrelated sites, relay routing and private provider configuration intact.
+Keep unrelated sites and private provider configuration intact.
 
 ## Verification
 

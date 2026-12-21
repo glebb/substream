@@ -30,7 +30,6 @@ it("routes LG client credentials only to their intended services on success and 
 
   expect(runtime.platform).toBe("webos");
   expect(runtime.capabilities.supportsCompanion).toBe(true);
-  expect(runtime.capabilities.supportsLiveRelay).toBe(false);
   // Settings may also arrive from the viewer's TV helper, sealed to this TV (src/application/settings-handoff-receiver.ts).
   expect(runtime.settingsHandoff).toBeDefined();
   expect(calls.length).toBeGreaterThanOrEqual(4);

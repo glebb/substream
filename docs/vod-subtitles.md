@@ -18,7 +18,7 @@ Tizen details discovery uses a direct binary XMLHttpRequest with a one-MiB Range
 
 Browser playback selects text tracks exposed by the browser/player engine. The app's injected external WebVTT track is excluded from embedded discovery. A browser may decode MKV video while exposing none of its embedded subtitles. The metadata reader can still report their presence, but does not extract or render MKV cue data. In that case Automatic uses OpenSubtitles when configured. Full client-side MKV cue extraction remains a separate feasibility step: bounded indexed range access, provider CORS/range support, seek alignment and older-device performance must be established before adding it. No server extraction/proxy is introduced.
 
-Metadata probes send provider credentials directly only to the provider. They do not use companion services, hosting, access services or subtitle relays. API credentials continue to go to their respective APIs. See [client credential policy](client-credential-policy.md).
+Metadata probes send provider credentials directly only to the provider. They do not use companion services, hosting or access services. API credentials continue to go to their respective APIs. See [client credential policy](client-credential-policy.md).
 
 ## Verification
 

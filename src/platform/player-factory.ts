@@ -1,7 +1,6 @@
 import type { PlaybackPlayerFactory } from "./media-player.ts";
 import { HtmlVideoPlayer } from "./browser/html-video-player.ts";
 import { TizenAvPlayPlayer, isTizenAvPlayAvailable } from "./tizen/avplay-player.ts";
-import { TizenLiveRelayPlayer } from "./tizen/live-relay-player.ts";
 import { createInThreadDvbWorkerPort } from "./browser/live-dvb-in-thread-port.ts";
 import hlsWorkerUrl from "hls.js/dist/hls.worker.js?url";
 
@@ -27,14 +26,6 @@ export class BrowserTizenPlaybackPlayerFactory implements PlaybackPlayerFactory 
       return player;
     }
     return request.videoElement ? new HtmlVideoPlayer(request.videoElement) : null;
-  }
-
-  createRelay(request: Parameters<NonNullable<PlaybackPlayerFactory["createRelay"]>>[0]) {
-    if (!isTizenAvPlayAvailable()) return null;
-    return new TizenLiveRelayPlayer(request.container, request.config, request.channelId, {
-      preferredLanguage: request.preferredLanguage === "en" ? "en" : "fi",
-      ...(request.mediaToPlayheadOffsetMs !== undefined ? { mediaToPlayheadOffsetMs: request.mediaToPlayheadOffsetMs } : {}),
-    });
   }
 }
 

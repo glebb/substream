@@ -11,7 +11,6 @@ export interface RuntimeCapabilities {
   supportsLocalMediaPicker: boolean;
   directGuideRequests: boolean;
   supportsCompanion: boolean;
-  supportsLiveRelay: boolean;
   /** A native-surface TV whose page can also play live HLS itself, to decode DVB subtitles the native player cannot show. */
   supportsInAppLiveSubtitles: boolean;
   /** The player can buffer VOD files in the app (MSE) as an opt-in alternative to native playback. */

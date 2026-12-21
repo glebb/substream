@@ -286,7 +286,7 @@ function packageApp(personal = false) {
     personal,
     appId: readWebosManifest().id,
     version,
-    environmentFiles: [readEnvironmentFile(path.join(projectRoot, ".env")), readEnvironmentFile(path.join(projectRoot, ".env.live-relay"))],
+    environmentFiles: [readEnvironmentFile(path.join(projectRoot, ".env"))],
   });
   if (problem) {
     console.error(problem);

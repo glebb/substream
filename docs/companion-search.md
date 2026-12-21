@@ -40,7 +40,7 @@ To use HTTPS for a LAN test, create a local certificate with `npm run companion:
 
 On the TV, open **Settings → TV connection**, enable the companion, and connect to the computer's service address. The TV displays a one-time code. In the browser app, enter the same service address and code under **Settings → TV connection**, choose **Pair browser**, then select a named device under **Playback target**. Pair each TV separately. Browser credentials are held in page memory; TV identity and its scoped renewal credential are stored locally. A companion restart loses in-memory sessions, so reconnect or pair again if the session was not restored.
 
-For Vite development, an empty service address uses the `/api` proxy. `COMPANION_SERVER_URL` can target a different LAN service. Configure the TV build's companion address before packaging if the TV should connect automatically; rebuild and install the TV app after changing bundled defaults. The browser/TV companion described here is a trusted-LAN helper; this project does not document it as a public hosted service. Without TLS, another device on the LAN may observe credentials. Hosted HTTPS operation in the [live subtitle relay guide](live-subtitle-relay.md) applies to that separate relay service, not to companion pairing.
+For Vite development, an empty service address uses the `/api` proxy. `COMPANION_SERVER_URL` can target a different LAN service. Configure the TV build's companion address before packaging if the TV should connect automatically; rebuild and install the TV app after changing bundled defaults. The browser/TV companion described here is a trusted-LAN helper; this project does not document it as a public hosted service. Without TLS, another device on the LAN may observe credentials.
 
 Personal LG builds can override only the companion host with
 `LG_WEBOS_LOCAL_IP` in ignored `.env`, keeping the configured scheme/port or
@@ -63,7 +63,7 @@ During local browser development only, the companion can prepare a remote H.264 
 
 The hosted browser player has a separate client-only `.mkv` path that copies compatible AVC/HEVC video and supported audio into fragmented MP4 using direct provider byte-range requests. When native Dolby audio playback is unsupported, it converts only that audio to AAC on the device. It does not use the companion or proxy provider traffic. See [browser VOD remux](browser-vod-remux.md) for its CORS requirements and supported formats.
 
-For local-file ownership, quotas, supported media preparation, and troubleshooting, see [local file playback](local-file-playback.md). For relay setup and protocol verification, see the [live subtitle relay guide](live-subtitle-relay.md) and [verification guide](verification.md).
+For local-file ownership, quotas, supported media preparation, and troubleshooting, see [local file playback](local-file-playback.md). For verification steps, see the [verification guide](verification.md).
 
 ## Troubleshooting
 

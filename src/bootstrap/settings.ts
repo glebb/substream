@@ -9,14 +9,17 @@ import * as catalog from "../platform/browser/catalog-preferences.ts";
 import * as opensubtitles from "../platform/browser/opensubtitles-config.ts";
 import * as tmdb from "../platform/browser/tmdb-config.ts";
 import * as companion from "../platform/companion/client.ts";
-import * as relay from "../platform/live-relay/config.ts";
 import * as liveCountries from "../platform/browser/live-country-config.ts";
 import * as vodBuffering from "../platform/browser/vod-buffering-config.ts";
 import { loadUiLanguage, saveUiLanguage } from "../platform/web/ui-language-config.ts";
 
+const LEGACY_LIVE_RELAY_KEY = "substream.live-relay-config";
+
 /** Binds existing preference policies to the runtime's device-owned persistence. */
 export function createDeviceSettings(preferences: PreferencesRepository) {
   const storage = preferencesStorage(preferences);
+  // The live subtitle relay was removed; drop its saved address and device token.
+  try { storage.removeItem(LEGACY_LIVE_RELAY_KEY); } catch { /* Removal is best effort. */ }
   return {
     companionServerUrl: () => companion.companionServerUrl(storage),
     saveCompanionServerUrl: (value: string) => companion.saveCompanionServerUrl(value, storage),
@@ -53,9 +56,6 @@ export function createDeviceSettings(preferences: PreferencesRepository) {
     wasCatalogCleared: () => catalog.wasCatalogCleared(storage),
     markCatalogCleared: () => catalog.markCatalogCleared(storage),
     clearCatalogClearedMarker: () => catalog.clearCatalogClearedMarker(storage),
-    loadLiveRelayConfig: () => relay.loadLiveRelayConfig(storage),
-    saveLiveRelayConfig: (config: Parameters<typeof relay.saveLiveRelayConfig>[0]) => relay.saveLiveRelayConfig(config, storage),
-    clearLiveRelayConfig: () => relay.clearLiveRelayConfig(storage),
     loadLiveCountries: () => liveCountries.loadLiveCountries(storage),
     saveLiveCountries: (countries: readonly string[]) => liveCountries.saveLiveCountries(countries, storage),
     loadLastLiveCountry: () => liveCountries.loadLastLiveCountry(storage),

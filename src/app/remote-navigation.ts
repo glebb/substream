@@ -102,15 +102,6 @@ export type SettingsControlKey =
   | "companion-url"
   | "companion-enabled"
   | "companion-start"
-  | "relay-enabled"
-  | "relay-url"
-  | "relay-allow-http"
-  | "relay-credential"
-  | "relay-mappings"
-  | "relay-offset"
-  | "relay-diagnostics"
-  | "relay-save"
-  | "relay-remove"
   | "ui-language"
   | "subtitle-language"
   | "api-key-input"
@@ -133,7 +124,6 @@ export interface SettingsControlOrderOptions {
   confirmationOpen: boolean;
   apiKeyEditorOpen: boolean;
   hasSubtitleKey: boolean;
-  liveRelayControlsVisible?: boolean;
   companionControlsVisible?: boolean;
   vodBufferingControlsVisible?: boolean;
 }
@@ -143,7 +133,7 @@ export function settingsControlOrder(options: SettingsControlOrderOptions): Sett
   if (options.confirmationOpen) return ["confirm-cancel", "confirm-confirm"];
 
   // What every viewer needs comes first (language, playlist, subtitles, API
-  // keys); the optional companion and relay services follow.
+  // keys); the optional companion service follows.
   return [
     "back",
     "ui-language",
@@ -161,7 +151,6 @@ export function settingsControlOrder(options: SettingsControlOrderOptions): Sett
     ...(options.companionControlsVisible ? ["companion-enabled"] as const : []),
     "companion-url",
     "companion-start",
-    ...(options.liveRelayControlsVisible ? ["relay-enabled", "relay-url", "relay-allow-http", "relay-credential", "relay-mappings", "relay-offset", "relay-diagnostics", "relay-save", "relay-remove"] as const : []),
     "clear-catalog",
     "reset-all",
   ];

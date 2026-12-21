@@ -47,7 +47,7 @@ Token URLs remain reusable during their grant lifetime so reloads and assets
 work. Each allowed Google account has one active eight-hour grant;
 regeneration replaces it and explicit revoke disables it. The URL grants access
 to anyone who has it and shares the authorized public IP. A network change
-requires a new grant. The static host makes no provider, media, relay or
+requires a new grant. The static host makes no provider, media or
 companion requests; those connections originate in the browser. The fixed
 `/public/nordic-epg` GET/HEAD endpoint on HTTP and HTTPS serves only the public
 EPGShare Swedish XMLTV feed. It rejects query strings and non-read methods,

@@ -62,8 +62,8 @@ export function translate(value: string, language: UiLanguage): string {
   if (seasonEpisode) return `${seasonEpisode[1] === "Season" ? "Kausi" : "Jakso"} ${seasonEpisode[2]}${seasonEpisode[3] ?? ""}`;
   const audio = value.match(/^Audio: (.+)$/);
   if (audio) return `Ääni: ${audio[1]}`;
-  const subtitles = value.match(/^Subtitles: (On|Off|Finnish|English)( · Timing test)?$/);
-  if (subtitles) return `Tekstitykset: ${translate(subtitles[1]!, language)}${subtitles[2] ? " · Ajoitustesti" : ""}`;
+  const subtitles = value.match(/^Subtitles: (On|Off|Finnish|English)$/);
+  if (subtitles) return `Tekstitykset: ${translate(subtitles[1]!, language)}`;
   const aspect = value.match(/^Aspect: (Auto|Fit|Fill)$/);
   if (aspect) return `Kuvasuhde: ${translate(aspect[1]!, language)}`;
   const removeHistory = value.match(/^Remove (.+) from Continue watching$/);

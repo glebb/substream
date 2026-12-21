@@ -26,7 +26,7 @@ Exit criterion: the current APK installs by USB, appears in the TV launcher, and
 - Implemented the Kotlin/Gradle shell under `android/`; it loads bundled Vite output through `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/`.
 - Implemented the Android TV launcher entry (`LEANBACK_LAUNCHER`), icon/banner, internet permission, and touchscreen-optional declaration.
 - Build clean WebView assets and package them with Gradle using `npm run build:android:web` and `npm run package:android`. The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. `npm run package:android:release` invokes `:app:assembleRelease` and is configured to produce an unsigned release APK; configure a private release signing key before distribution. Do not reuse Tizen `.wgt` packaging.
-- Keep ordinary Android packages free of private `.env` defaults, provider credentials, API credentials, relay tokens, and signed media URLs. Enter configuration on-device; do not assume local storage is a secret vault.
+- Keep ordinary Android packages free of private `.env` defaults, provider credentials, API credentials, and signed media URLs. Enter configuration on-device; do not assume local storage is a secret vault.
 - The application ID is `org.substream.app`. Configure a stable release signing key before distribution; keep signing material and passwords out of Git and generated logs.
 
 ### 3. Android adapters (implemented, device validation pending)
@@ -47,7 +47,7 @@ Exit criterion: the current APK installs by USB, appears in the TV launcher, and
 
 ### 5. Networking, storage and remote input (partly implemented)
 
-- Audit provider, metadata, EPG, OpenSubtitles, companion, and relay requests. Development proxy routes will not exist inside the APK.
+- Audit provider, metadata, EPG, OpenSubtitles, and companion requests. Development proxy routes will not exist inside the APK.
 - The Android request bridge sends HTTP(S) requests directly from the box to the requested host, avoiding WebView CORS for calls routed through runtime transport. It has deadlines and generic errors, disables redirects, and caps request bodies at 1 MiB and responses at 16 MiB. Add actual request cancellation and a streaming or batched import path for larger playlists; do not copy an entire large playlist through the JavaScript bridge.
 - Define the HTTP policy for provider and trusted-LAN endpoints explicitly, while retaining TLS validation for HTTPS.
 - Restrict native bridge access to trusted bundled content, validate messages, and prevent remote pages or frames from obtaining native capabilities. Do not disable WebView security globally to resolve CORS.
@@ -59,8 +59,7 @@ Exit criterion: the current APK installs by USB, appears in the TV launcher, and
 
 - External SRT/WebVTT attachment, embedded track enumeration/selection and enable/disable commands are wired to Media3. The Android player reports no subtitle timing or styling adjustment capability; verify rendering and finish those controls before claiming parity. Select one rendering owner to avoid duplicate native/web captions.
 - Test embedded subtitle and audio tracks on actual media/device combinations; do not assume every DVB subtitle stream is exposed by the native player.
-- Keep relay and companion optional; direct provider browsing/playback must work with both disabled. Android currently disables the Samsung live subtitle relay. Any future relay support needs a separate Media3 integration and cue-timing verification; do not assume AVPlay's PNG overlay works on Android.
-- If Android relay support is added later, ensure channel changes, exits, and background transitions close its sessions and stop unused ingest.
+- Keep the companion optional; direct provider browsing/playback must work with it disabled.
 - Verify optional companion pairing, VOD commands, and computer-to-box local-file playback. Preserve the requirement that the companion computer stays available for its local media sessions.
 
 ### 7. Validate and release (pending)
@@ -94,7 +93,7 @@ In the standalone Android TV emulator on this Mac, use the arrow keys to move, R
 
 The current emulator reports a physical 1920×1080 display at 320 dpi. Android WebView therefore lays out the page at roughly 960×540 CSS pixels; a 960-pixel-wide screenshot or `window.innerWidth` does not mean the TV output is 960 pixels wide. Check `adb shell wm size` and `adb shell wm density` on both the emulator and the Mi Box, and judge the layout at the resulting CSS viewport. Keep the Android page responsive instead of forcing a 1920-pixel CSS viewport or changing the device's density.
 
-The native request bridge sends provider/API requests directly from the box to their requested hosts with redirects disabled. It caps request bodies at 1 MiB and responses at 16 MiB; larger playlists need a streaming import path. JavaScript abort currently stops waiting for a result but does not cancel the native request. The shell requests Android media audio focus through Media3, but focus interruption behavior still needs device checks. Subtitle timing offset/styling and live relay playback are unavailable on Android. These limits should be resolved or clearly accepted before a release.
+The native request bridge sends provider/API requests directly from the box to their requested hosts with redirects disabled. It caps request bodies at 1 MiB and responses at 16 MiB; larger playlists need a streaming import path. JavaScript abort currently stops waiting for a result but does not cancel the native request. The shell requests Android media audio focus through Media3, but focus interruption behavior still needs device checks. Subtitle timing offset/styling is unavailable on Android. These limits should be resolved or clearly accepted before a release.
 
 ## USB installation
 

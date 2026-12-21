@@ -6,8 +6,7 @@ import { attachDnaFallback, fillMissingGuideSlots, matchDnaChannel, selectCurren
 import { preferredEmbeddedSubtitleTrack } from "../core/subtitles/embedded.ts";
 import { preferredAudioTrackIndex } from "../core/media/audio.ts";
 import type { AudioTrack, MediaPlayer, PlaybackState, VideoDisplayMode } from "../platform/media-player.ts";
-import { resolveLiveRelayChannel } from "../application/live-relay-routing.ts";
-import { isFinnishLiveChannel } from "../core/live/relay-candidates.ts";
+import { isFinnishLiveChannel } from "../core/live/finnish-channel.ts";
 import { isBackKey, normalizedRemoteKey } from "../contracts/input.ts";
 import { XtreamClient } from "../platform/xtream/client.ts";
 import { DnaGuideClient } from "../platform/dna/client.ts";
@@ -174,11 +173,9 @@ export function LiveTv({ onMainMenu }: Props) {
   const liveSubtitlesEnabledRef = useRef(true);
   const [audioTracks, setAudioTracks] = useState<AudioTrack[]>([]);
   const [audioStatus, setAudioStatus] = useState("");
-  const [relayPlaybackLabel, setRelayPlaybackLabel] = useState("");
   /** The page's own HLS player is showing this channel, so its DVB subtitles can be decoded in the app. */
   const [inAppPlayback, setInAppPlayback] = useState(false);
-  const [relayFailureMessage, setRelayFailureMessage] = useState("");
-  const [relayDiagnostics, setRelayDiagnostics] = useState("");
+  const [playbackFailureMessage, setPlaybackFailureMessage] = useState("");
     const subtitleSelectionManualRef = useRef(false);
   const [showLiveHint, setShowLiveHint] = useState(false);
   const [showTouchControls, setShowTouchControls] = useState(false);
@@ -231,14 +228,10 @@ export function LiveTv({ onMainMenu }: Props) {
       if (!preferred) break;
       if (player.selectEmbeddedSubtitleTrack?.(preferred.id)) {
         const language = (preferred.language ?? preferred.label).trim().toLocaleLowerCase();
-        setLiveSubtitleStatus(`Subtitles: ${language.startsWith("fi") || language.startsWith("fin") ? "Finnish" : "English"}${player.isSubtitleTimingTestPlayer?.() ? " · Timing test" : ""}`);
+        setLiveSubtitleStatus(`Subtitles: ${language.startsWith("fi") || language.startsWith("fin") ? "Finnish" : "English"}`);
         return;
       }
       remaining = remaining.filter((track) => track.id !== preferred.id);
-    }
-    if (player.getLiveSubtitleServiceStatus) {
-      setLiveSubtitleStatus(player.getLiveSubtitleServiceStatus());
-      return;
     }
     if (player.getLiveDvbSubtitleStatus) {
       const status = player.getLiveDvbSubtitleStatus();
@@ -646,15 +639,9 @@ export function LiveTv({ onMainMenu }: Props) {
     subtitleSelectionManualRef.current = false;
     setEmbeddedSubtitleTracks([]);
     setAudioTracks([]);
-    setRelayPlaybackLabel("");
-    setRelayFailureMessage("");
-    setRelayDiagnostics("");
+    setPlaybackFailureMessage("");
     setInAppPlayback(false);
     let cancelled = false;
-    let directFallback = false;
-    let diagnosticTimer: ReturnType<typeof setInterval> | undefined;
-    const config = settings.loadLiveRelayConfig();
-    const hostedChannelId = resolveLiveRelayChannel(config, selected.providerStreamId, selected.name).channelId;
     const streamUrl = client.liveStreamUrl(selected.providerStreamId, liveSource === "hls" ? "m3u8" : "ts");
     // The TV's native player cannot show DVB bitmap subtitles. Channels that
     // usually carry them start in the page's own HLS player, which decodes
@@ -676,34 +663,9 @@ export function LiveTv({ onMainMenu }: Props) {
         videoElement: videoRef.current,
         container: runtime.platform === "android" ? androidContainerRef.current : objectRef.current,
         streamUrl,
-        ...(!directFallback && liveSource === "hls" ? { transportStreamMetadataUrl: client.liveStreamUrl(selected.providerStreamId, "ts") } : {}),
+        ...(liveSource === "hls" ? { transportStreamMetadataUrl: client.liveStreamUrl(selected.providerStreamId, "ts") } : {}),
       }),
-      createRelay: () => config?.enabled && hostedChannelId && runtime.capabilities.supportsLiveRelay && runtime.capabilities.nativeVideoSurface && objectRef.current
-        ? runtime.playbackFactory.createRelay?.({ container: objectRef.current, config, channelId: hostedChannelId,
-          preferredLanguage: settings.loadSubtitlePreferences().languagePreference, mediaToPlayheadOffsetMs: config.offsetMs ?? 0 }) ?? null
-        : null,
       onPlayer: (active) => { if (cancelled) return; playerRef.current = active; active?.setLiveSubtitleMode?.(true); active?.setDisplayMode(videoDisplayModeRef.current); },
-      onRelayState: (state) => {
-        if (cancelled) return;
-        if (state === "starting" || state === "ready") setRelayPlaybackLabel("Subtitle relay · Timing test");
-        if (state === "recovering") {
-          playbackStateRef.current = "loading";
-          setPlaybackState("loading"); setHasStartedPlayback(false);
-          setEmbeddedSubtitleTracks([]); setAudioTracks([]); setAudioStatus(""); setLiveSubtitleStatus(""); setRelayDiagnostics("");
-          setRelayPlaybackLabel("Channel connection lost · Reconnecting…");
-        }
-        if (state === "fallback") {
-          directFallback = true;
-          setRelayFailureMessage("The subtitle service could not load this channel, and direct playback failed. Select Retry or try another channel.");
-          setRelayPlaybackLabel("Subtitle service unavailable · Trying direct playback…");
-          setEmbeddedSubtitleTracks([]);
-        }
-        if (state === "unavailable") setRelayPlaybackLabel("Playing directly · Subtitles may be unavailable");
-        if (state === "cleanup-blocked") {
-          setRelayPlaybackLabel("Could not stop the previous stream");
-          setRelayFailureMessage("The previous stream could not be stopped. Wait a minute, then select Retry.");
-        }
-      },
       onState: (state) => {
         if (cancelled) return;
         const wasPlaying = playbackStateRef.current === "playing";
@@ -724,17 +686,12 @@ export function LiveTv({ onMainMenu }: Props) {
         onAudioTracksChange: (tracks) => { if (!cancelled && playerRef.current === active) reconcileAudioTracks(active, tracks); },
       }),
     });
-    if (config?.enabled && runtime.capabilities.supportsLiveRelay && config.diagnosticsEnabled) diagnosticTimer = setInterval(() => {
-      const active = playerRef.current;
-      if (!cancelled && active?.getRelayDiagnostics) setRelayDiagnostics(active.getRelayDiagnostics());
-    }, 500);
     void runtime.playbackRelease.waitForRelease().then(async () => {
       if (cancelled) return;
       await controller.start();
-    }).catch(() => { if (!cancelled) { setPlaybackState("error"); setRelayFailureMessage("The previous stream could not be stopped. Wait a minute, then select Retry."); } });
+    }).catch(() => { if (!cancelled) { setPlaybackState("error"); setPlaybackFailureMessage("The previous stream could not be stopped. Wait a minute, then select Retry."); } });
     return () => {
       cancelled = true;
-      if (diagnosticTimer !== undefined) clearInterval(diagnosticTimer);
       void runtime.playbackRelease.release(() => controller.close(), () => controller.retryCleanup()).catch(() => undefined);
       playerRef.current?.setEventHandlers(null);
       playerRef.current = null;
@@ -1002,7 +959,7 @@ export function LiveTv({ onMainMenu }: Props) {
       {showStreamInfo && <StreamInfoOverlay playerRef={playerRef} />}
       {playbackState === "loading" || (playbackState === "buffering" && !hasStartedPlayback) ? <div className="buffering-overlay">Connecting…</div> : null}
       {playbackState === "paused" && !isTvProfile && <div className="playback-error-overlay"><button type="button" onClick={(event) => { event.stopPropagation(); playerRef.current?.play(); }}>Play</button></div>}
-      {playbackState === "error" && <div className="playback-error-overlay"><strong>{relayFailureMessage ? "Channel connection failed" : "Channel unavailable"}</strong><span>{relayFailureMessage || "The stream could not be played on this device."}</span></div>}
+      {playbackState === "error" && <div className="playback-error-overlay"><strong>{playbackFailureMessage ? "Channel connection failed" : "Channel unavailable"}</strong><span>{playbackFailureMessage || "The stream could not be played on this device."}</span></div>}
       {playerFullscreen && isTvProfile && showLiveHint && playbackState !== "error" && <span className="live-controls-hint">Press OK or Enter for controls</span>}
     </div>
     <div className="player-controls live-controls">
@@ -1011,7 +968,7 @@ export function LiveTv({ onMainMenu }: Props) {
       <button type="button" className="live-control-screen" onClick={() => { if (isTouchProfile && playerFullscreen) setShowTouchControls(false); else toggleFullscreen(); }} ref={(element) => { playerControlRefs.current[2] = element; }}>{isTouchProfile && playerFullscreen ? "Hide controls" : playerFullscreen ? "Exit full screen" : "Full screen"}</button>
       {playbackState === "error" && <button type="button" onClick={() => {
         setPlaybackState("loading");
-        void runtime.playbackRelease.retryRelease().then(() => setRetryCount((count) => count + 1)).catch(() => { setPlaybackState("error"); setRelayFailureMessage("The previous stream could not be stopped. Wait a minute, then select Retry."); });
+        void runtime.playbackRelease.retryRelease().then(() => setRetryCount((count) => count + 1)).catch(() => { setPlaybackState("error"); setPlaybackFailureMessage("The previous stream could not be stopped. Wait a minute, then select Retry."); });
       }} ref={(element) => { playerControlRefs.current[3] = element; }}>Retry</button>}
       {isTvProfile && <button type="button" onClick={leavePlayer} ref={(element) => { playerControlRefs.current[6] = element; }}>Back to channels</button>}
       <button type="button" onClick={selectNextAudioTrack} ref={(element) => { playerControlRefs.current[7] = element; }}>{audioTracks.length ? `Audio: ${(audioTracks.find((track) => track.selected) ?? audioTracks[0])?.label}` : "Audio: unavailable"}</button>
@@ -1021,7 +978,7 @@ export function LiveTv({ onMainMenu }: Props) {
       <button type="button" onClick={() => setShowStreamInfo((visible) => !visible)} aria-pressed={showStreamInfo} ref={(element) => { playerControlRefs.current[11] = element; }}>Info</button>
       <button type="button" onClick={() => setVideoDisplayMode((current) => ({ auto: "fit", fit: "fill", fill: "auto" } as const)[current])} ref={(element) => { playerControlRefs.current[12] = element; }}>Aspect: {videoDisplayMode === "auto" ? "Auto" : videoDisplayMode === "fit" ? "Fit" : "Fill"}</button>
       {audioStatus && <span className="live-buffer-status" role="status">{audioStatus}</span>}
-      <span className="playback-status" role="status" aria-live="polite">{relayPlaybackLabel === "Channel connection lost · Reconnecting…" ? relayPlaybackLabel : <>{relayPlaybackLabel || (inAppPlayback ? "HLS · In-app subtitles" : liveSource === "hls" ? "HLS" : "Direct TS")}{" · "}{playbackState === "playing" || hasStartedPlayback ? liveSubtitleStatus || "Live" : playbackState === "error" ? "Error" : "Connecting"}{relayDiagnostics ? ` · ${relayDiagnostics}` : ""}</>}</span>
+      <span className="playback-status" role="status" aria-live="polite">{inAppPlayback ? "HLS · In-app subtitles" : liveSource === "hls" ? "HLS" : "Direct TS"}{" · "}{playbackState === "playing" || hasStartedPlayback ? liveSubtitleStatus || "Live" : playbackState === "error" ? "Error" : "Connecting"}</span>
     </div>
   </main></Localized>;
   }

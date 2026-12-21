@@ -12,29 +12,26 @@ flowchart TB
   RUNTIME[Runtime contracts and bootstrap]
   ADAPTERS[Browser, Tizen, webOS and Android adapters]
   COMPANION[Optional companion service]
-  RELAY[Optional subtitle relay]
   UI --> APP
   UI --> RUNTIME
   APP --> CORE
   RUNTIME --> ADAPTERS
   UI -. commands and status .-> COMPANION
   COMPANION --> ADAPTERS
-  APP -. relay playback .-> RELAY
 ```
 
 | Layer | Responsibility |
 | --- | --- |
-| `src/core` | Playlist classification/evidence, catalogue normalization/import, provider identities, live selection, subtitle rules and relay protocol/timing; no browser, React, Node, Tizen, webOS or Android globals |
+| `src/core` | Playlist classification/evidence, catalogue normalization/import, provider identities, live selection and subtitle rules; no browser, React, Node, Tizen, webOS or Android globals |
 | `src/contracts` | Runtime capabilities, logical input, catalogue/preferences/transport ports and companion messages |
-| `src/application` | Live playback routing/recovery, release coordination, companion lifecycle, live caches and provider search |
+| `src/application` | Live playback routing and cleanup, release coordination, companion lifecycle, live caches and provider search |
 | `src/bootstrap` | Default runtime selection and settings facade preserving existing validation/storage keys |
 | `src/app` | Shared screens, presentation, focus, editing, localization and remaining VOD orchestration |
 | `src/platform` | HTML video, AVPlay, Media3 bridge, web storage, provider/service clients, TV host APIs and rendering |
-| `services/live-subtitle-relay` | Separate Node service for single-source media packaging and DVB caption decoding |
 
 `main.tsx` mounts `RuntimeProvider → CompanionProvider → App`. `createAppRuntime` supplies playback construction, a release barrier, independent catalogue sessions, preferences, transport and key registration. Overrides let tests or future hosts replace these services.
 
-Platform identity (`browser`, `tizen`, `webos` or `android`) is separate from interaction profile (`desktop`, `touch` or `tv`). Bootstrap selects touch interaction for a coarse primary pointer without hover; TV navigation and deliberate text editing use the profile. Touch playback starts with controls hidden; tapping reveals navigation and playback actions, and Hide controls restores the unobstructed player. Touch navigation suppresses automatic row highlighting and simulated hover; keyboard input restores ordinary focus styling. Features use capabilities such as native video surfaces, local-file picking, direct guide requests, companion and relay support. Generic input normalization lives in `src/contracts/input.ts`; Samsung registration remains in its adapter.
+Platform identity (`browser`, `tizen`, `webos` or `android`) is separate from interaction profile (`desktop`, `touch` or `tv`). Bootstrap selects touch interaction for a coarse primary pointer without hover; TV navigation and deliberate text editing use the profile. Touch playback starts with controls hidden; tapping reveals navigation and playback actions, and Hide controls restores the unobstructed player. Touch navigation suppresses automatic row highlighting and simulated hover; keyboard input restores ordinary focus styling. Features use capabilities such as native video surfaces, local-file picking, direct guide requests and companion support. Generic input normalization lives in `src/contracts/input.ts`; Samsung registration remains in its adapter.
 
 Shared CSS retains Chromium 47 as the complete baseline: flexbox, static colours, physical positioning and explicit margins. See [navigation](navigation.md) and [verification](verification.md).
 
@@ -43,7 +40,7 @@ Shared CSS retains Chromium 47 as the complete baseline: flexbox, static colours
 | Before | Current ownership |
 | --- | --- |
 | Screens detected Tizen and constructed concrete players | Bootstrap selects the runtime; screens request players through a factory |
-| Relay retry/fallback sequencing lived in `LiveTv` | `LivePlaybackController` owns routing, recovery and session cleanup |
+| Live playback fallback sequencing lived in `LiveTv` | `LivePlaybackController` owns routing, fallback and session cleanup |
 | Playback cleanup was tied to one screen | A runtime-owned release barrier spans Live/VOD route lifetimes |
 | Catalogue access was tied to the IndexedDB implementation | Repository factory opens independent sessions; callers close their own session |
 | Settings and live caches accessed global storage from screens | Settings facade and cache helpers use injected preferences |
@@ -54,13 +51,13 @@ Compatibility re-exports retain older import paths where needed. IndexedDB schem
 
 ## Playback ownership
 
-`PlaybackPlayerFactory` selects HTML video, AVPlay, webOS playback or the Android Media3 bridge. Android uses an inert DOM container for video bounds while the Kotlin shell owns the native video surface. Android bootstrap also selects a device-side direct HTTP(S) request bridge for runtime transport. The bridge has bounded responses and no native cancellation yet. Relay playback is not enabled on Android.
+`PlaybackPlayerFactory` selects HTML video, AVPlay, webOS playback or the Android Media3 bridge. Android uses an inert DOM container for video bounds while the Kotlin shell owns the native video surface. Android bootstrap also selects a device-side direct HTTP(S) request bridge for runtime transport. The bridge has bounded responses and no native cancellation yet.
 
-`LivePlaybackController` owns one live session, relay startup, up to two reconnect attempts after established playback and direct fallback. It releases the old session before replacement. Initial relay failure falls back after cleanup; unconfirmed cleanup blocks replacement. Changing channel or choosing Retry resets the recovery budget.
+`LivePlaybackController` owns one live session: an optional preferred in-app player, used for Finnish channels on Tizen, and then direct playback. It releases the old session before replacement. A preferred player that fails before it has played is released before direct playback opens; unconfirmed cleanup blocks replacement.
 
 The HTML video adapter retries native network errors, fatal HLS network/media errors and transient client remux request failures up to three times per loaded source, with 1/2/4-second backoff. Native VOD reloads and remux recovery retain the current position; HLS resumes its existing session. Recovery stays in a buffering state until playback time advances, with the live/VOD startup deadline bounding each attempt even if Chromium retains stale buffered-data flags. Pause, source replacement and disposal cancel pending retries. Permanent native decode/unsupported-source and remux format/codec failures remain terminal. Retries retain the existing client transport and never introduce a credential-forwarding service.
 
-Both screens use session guards to reject late callbacks and a shared `PlaybackReleaseBarrier` before acquiring a player. Disposal is bounded and idempotent while pending or successful. Failed disposal remains blocked until explicit retry succeeds. Server lease/demand expiry also releases abandoned relay ingest; the client must not assume immediate remote cleanup after disconnection.
+Both screens use session guards to reject late callbacks and a shared `PlaybackReleaseBarrier` before acquiring a player. Disposal is bounded and idempotent while pending or successful. Failed disposal remains blocked until explicit retry succeeds.
 
 VOD still owns subtitle search, resume, next-episode and much of its player UI orchestration. Live and VOD do not yet use one complete session controller. Engine-reported capabilities and broader native lifecycle handling remain future work; the current `playbackCapabilities` helper alone does not establish codec or track support.
 
@@ -68,8 +65,8 @@ VOD still owns subtitle search, resume, next-episode and much of its player UI o
 
 Client credential ownership is a mandatory architecture boundary. User-entered
 provider, OpenSubtitles and TMDb credentials are stored on the device and sent
-directly only to their intended provider/API. Hosting, access, companion and
-subtitle-relay services must not collect, proxy or synchronize them. See the
+directly only to their intended provider/API. Hosting, access and companion
+services must not collect, proxy or synchronize them. See the
 [mandatory client credential policy](client-credential-policy.md) for scope,
 review requirements, separate service authentication and HTTP security limits.
 
@@ -86,19 +83,18 @@ Search uses the device's imported M3U catalogue or account-scoped Xtream cache. 
 | TMDb/OpenSubtitles enrichment | Respective service and configured credentials |
 | Companion commands / Play on TV | Enabled reachable companion and pairing |
 | Computer-to-TV local media | Companion computer, staged media and supported preparation tools |
-| Relayed Multi-Sub captions | Enabled configured subtitle relay |
 
 The companion controller has disabled, connecting, available and unavailable states. Disabling its Settings switch stops background connection/polling and clears queued commands. It starts only in a supported TV profile with an enabled, configured endpoint; existing configured installations retain automatic connection unless disabled. Pairing reset aborts the active event poll before resetting the service, then resumes with sequence cursor zero so old in-flight events cannot conflict with the reset service sequence. Commands enter the shared VOD flow, and provider selections remain fingerprint-checked. See [companion setup](companion-search.md).
 
-Relay enablement is independent. Disabled relay routing creates no relay session; ordinary provider browsing/playback remains usable without either helper. Finnish SkyShowtime 1/2 use the public Nordic replacement exclusively: packaged Tizen, LG and Android clients request it directly, hosted browsers use the fixed same-origin `/public/nordic-epg` endpoint, and development can use `/api/nordic-epg` or a configured companion bridge. Failure or an empty replacement leaves those channels without guide data; it does not request provider EPG or DNA. Other channels retain provider EPG and verified DNA enrichment. Guide requests omit credentials/referrers, have a 20-second download deadline, retry after failure and share a twelve-minute feed cache. Channel caches record replacement provenance, and the screen checks freshness every minute and on visibility resume.
+Ordinary provider browsing/playback remains usable without the companion. Finnish SkyShowtime 1/2 use the public Nordic replacement exclusively: packaged Tizen, LG and Android clients request it directly, hosted browsers use the fixed same-origin `/public/nordic-epg` endpoint, and development can use `/api/nordic-epg` or a configured companion bridge. Failure or an empty replacement leaves those channels without guide data; it does not request provider EPG or DNA. Other channels retain provider EPG and verified DNA enrichment. Guide requests omit credentials/referrers, have a 20-second download deadline, retry after failure and share a twelve-minute feed cache. Channel caches record replacement provenance, and the screen checks freshness every minute and on visibility resume.
 
 Standalone operation requires no Substream server for ordinary provider use. Streaming still needs a network, and browser CORS/codec restrictions remain. Local files sent to a TV depend on the companion for that session. See [local-file playback](local-file-playback.md).
 
 ## Verification and deferred work
 
-Architecture boundary tests protect the pure core and prevent screens from selecting concrete players/Tizen APIs. Synthetic tests cover runtime wiring, independent catalogue sessions, stored settings, optional-service disablement, injected companion transport, stale callbacks, failed cleanup/retry, relay fallback and Search focus. Hook-order checks guard route-loading transitions.
+Architecture boundary tests protect the pure core and prevent screens from selecting concrete players/Tizen APIs. Synthetic tests cover runtime wiring, independent catalogue sessions, stored settings, optional-service disablement, injected companion transport, stale callbacks, failed cleanup/retry, preferred-player fallback and Search focus. Hook-order checks guard route-loading transitions.
 
-The 2026-10-04 refactor passed typechecking, the full test suite, browser/Tizen 3/Tizen 6 builds and a synthetic Chromium 47 Search navigation check with no runtime exceptions. The user subsequently reported installing a fresh personal TV package and encountering a relay startup fallback. A separate hosted diagnostic passed; post-refactor physical-TV playback acceptance remains pending. Previous hosted relay acceptance does not validate this refactor's AVPlay, remote timing or sleep/wake behavior. Follow [verification](verification.md) before release.
+The 2026-10-04 refactor passed typechecking, the full test suite, browser/Tizen 3/Tizen 6 builds and a synthetic Chromium 47 Search navigation check with no runtime exceptions. The user subsequently reported installing a fresh personal TV package; post-refactor physical-TV playback acceptance remains pending. Follow [verification](verification.md) before release.
 
 Further extraction of VOD orchestration, dynamic playback capabilities and measured device performance remain open. The [Mi Box guide](mi-box-port-plan.md) tracks Android device acceptance and remaining native integration work.
 
@@ -115,7 +111,7 @@ webOSTV.js bundle is required for the implemented host boundary.
 | --- | --- |
 | Platform/profile and capability composition | [bootstrap/runtime.ts](../src/bootstrap/runtime.ts), [runtime contracts](../src/contracts/runtime.ts) |
 | Host detection, platform Back, native keyboard visibility | [webOS runtime adapter](../src/platform/webos/runtime.ts) |
-| Direct player selection; no relay factory | [webOS player factory](../src/platform/webos/player-factory.ts) |
+| Direct player selection | [webOS player factory](../src/platform/webos/player-factory.ts) |
 | Hidden/visible player state and source restoration | [webOS HTML player](../src/platform/webos/html-video-player.ts), [lifecycle binding](../src/platform/webos/playback-lifecycle.ts) |
 | Source teardown/resume hooks, HLS and remux behavior | [shared HTML player](../src/platform/browser/html-video-player.ts) |
 | Manifest, isolated outputs and archive audit | [appinfo.json](../webos/appinfo.json), [webos.mjs](../scripts/webos.mjs), [Vite configuration](../vite.config.ts) |
@@ -130,7 +126,6 @@ The default LG capabilities are explicit:
 | `supportsLocalMediaPicker` | `false` | No browser-style file picker on the TV |
 | `directGuideRequests` | `true` | Permits direct public-guide requests from the TV; provider/network availability remains best effort |
 | `supportsCompanion` | `true` | Enables pairing, the app-scoped receiver and TV connection controls; TV storage/USB picking remains unavailable |
-| `supportsLiveRelay` | `false` | No Samsung relay player or relay Settings controls |
 | `companionLocalMediaTransport` | `"hls"` | Requests companion-staged local files as a ticketed VOD HLS playlist; other platforms use `"progressive"` byte ranges |
 
 ### Playback and lifecycle

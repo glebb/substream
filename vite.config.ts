@@ -1,7 +1,6 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import legacy from "@vitejs/plugin-legacy";
-import { ensurePersonalRelayEnvironment } from "./scripts/live-relay-personal-config.ts";
 import { createWebosPackageDefaults } from "./scripts/webos-config.mjs";
 import { emulateChromium47Css } from "./scripts/chromium47-css.ts";
 
@@ -15,11 +14,8 @@ export default defineConfig(({ mode, command }) => {
   const tmdbApiKey = env.TMDB_API_KEY;
   const companionServerUrl = env.COMPANION_SERVER_URL;
   const isPersonalBuild = process.env.PERSONAL_BUILD === "1";
-  // Only Tizen artifacts get the private relay defaults. Browser builds never
-  // load or embed the relay-specific env file.
   const isTizenBuild = process.env.TIZEN_BUILD === "1"
     || process.argv.some((arg, index, args) => arg === "tizen/dist" && args[index - 1] === "--outDir");
-  const relayEnv = isPersonalBuild && isTizenBuild && process.env.PUBLIC_BUILD !== "1" ? ensurePersonalRelayEnvironment(process.cwd()) : {};
   // A public build is a static browser-only artifact. It deliberately ignores
   // all .env defaults, including the LAN-only companion URL. This keeps
   // provider credentials and companion routing out of deployment artifacts.
@@ -50,13 +46,6 @@ export default defineConfig(({ mode, command }) => {
     publicBuild: isPublicBuild,
     webos: isWebosBuild,
   });
-  const relayUrl = relayEnv.LIVE_SUBTITLE_RELAY_URL ?? "";
-  const relayToken = relayEnv.LIVE_SUBTITLE_RELAY_TOKEN ?? "";
-  const relayEnabled = relayEnv.LIVE_SUBTITLE_RELAY_ENABLED === "1";
-  const relayLanHttp = relayEnv.LIVE_SUBTITLE_RELAY_ALLOW_LAN_HTTP === "1";
-  const liveRelayDefaults = isPersonalBuild && isTizenBuild && relayEnabled
-    ? { enabled: true, serviceUrl: relayUrl, deviceCredential: relayToken, allowLanHttp: relayLanHttp, channelMappings: {}, offsetMs: 0, diagnosticsEnabled: true }
-    : null;
   return {
     base: "./",
     ...((isWebosBuild || isAndroidBuild) ? { envDir: false } : {}),
@@ -81,7 +70,6 @@ export default defineConfig(({ mode, command }) => {
     // VITE_ variables for them: that would expose them in every browser build.
     define: {
       __SUBSTREAM_PACKAGE_DEFAULTS__: JSON.stringify(packageDefaults),
-      __PERSONAL_LIVE_RELAY_DEFAULTS__: JSON.stringify(liveRelayDefaults),
       __SUBSTREAM_LOCAL_PROVIDER_PROXY__: JSON.stringify(useLocalProviderProxy),
       __SUBSTREAM_TV_UI_PREVIEW__: JSON.stringify(useLocalProviderProxy || chromium47CssPreview),
     },

@@ -47,7 +47,7 @@ function selectedScanner(options?: ConstructorParameters<typeof LiveDvbTsScanner
 }
 
 describe("shared DVB TS scanner compatibility", () => {
-  it("keeps the browser default at 16 PES while allowing the relay to raise the bounded cap", () => {
+  it("keeps the browser default at 16 PES while allowing a caller to raise the bounded cap", () => {
     const packets = Array.from({ length: 18 }, (_, index) => subtitlePacket(index));
     expect(selectedScanner().scan(join(...packets))).toHaveLength(16);
     expect(selectedScanner({ maxOutputPes: 512 }).scan(join(...packets))).toHaveLength(18);

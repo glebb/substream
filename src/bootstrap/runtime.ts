@@ -62,7 +62,6 @@ export function createAppRuntime(overrides: AppRuntimeOverrides = {}): AppRuntim
       supportsLocalMediaPicker: !tizen && !webos && !android,
       directGuideRequests: tizen || webos || android,
       supportsCompanion: true,
-      supportsLiveRelay: !webos && !android && nativeVideoSurface,
       supportsInAppLiveSubtitles: tizen && nativeVideoSurface && supportsInAppHls(),
       // LG's native progressive buffer is short and fixed; the opt-in app buffer can be deeper.
       supportsBufferedVodStreaming: webos,

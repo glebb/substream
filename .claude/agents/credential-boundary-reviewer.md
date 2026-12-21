@@ -1,6 +1,6 @@
 ---
 name: credential-boundary-reviewer
-description: Read-only reviewer for the mandatory client credential boundary. Use before committing, or when asked to review, any change touching provider/Xtream/M3U, OpenSubtitles or TMDb clients, settings or storage, transport and fetch bridges, companion, live relay, access service, logging/diagnostics/error handling, build modes, packaging or deployment. Reports violations of docs/client-credential-policy.md with file:line evidence; never edits.
+description: Read-only reviewer for the mandatory client credential boundary. Use before committing, or when asked to review, any change touching provider/Xtream/M3U, OpenSubtitles or TMDb clients, settings or storage, transport and fetch bridges, companion, access service, logging/diagnostics/error handling, build modes, packaging or deployment. Reports violations of docs/client-credential-policy.md with file:line evidence; never edits.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -36,16 +36,15 @@ OpenSubtitles API key and account login, TMDb API key and read-access token,
 plus any credential-bearing playlist or stream URL derived from them.
 
 Not in scope as client credentials (but still must not be mixed with them):
-Google identity/sessions in `services/substream-access`, companion pairing
-tokens, live-relay session tokens, and the relay's own private server config.
+Google identity/sessions in `services/substream-access` and companion pairing
+tokens.
 
 ## Checklist
 
 1. **Destinations.** Each credential is sent only from the client device
    directly to its intended service: provider host, `api.opensubtitles.com`,
    `api.themoviedb.org`. Flag any path that sends one to Substream hosting,
-   `services/substream-access`, `services/live-subtitle-relay`,
-   `scripts/companion-server.mjs`, the bot service, `/public/nordic-epg`, or any
+   `services/substream-access`, `scripts/companion-server.mjs`, the bot service, `/public/nordic-epg`, or any
    other helper, including via query string, header, body, WebSocket message,
    `postMessage`, companion protocol (`src/core/companion-protocol.mjs`) or a
    native bridge (`src/platform/android/bridge.ts`, webOS Luna calls).
@@ -56,11 +55,10 @@ tokens, live-relay session tokens, and the relay's own private server config.
    are allowed only in isolated local/personal modes: confirm a change cannot
    enable them in public builds (`PUBLIC_BUILD`, clean `package:*` paths) and
    that `vite.config.ts` still rejects mixing modes.
-3. **Companion and relay payloads.** Companion playback messages carry provider
+3. **Companion payloads.** Companion playback messages carry provider
    identifiers and display metadata only, never stream URLs with credentials or
    the client's settings. The receiving TV resolves identifiers against its own
-   playlist. Relays must not obtain provider credentials from client settings.
-   Live relay stays disabled on LG and Android.
+   playlist.
 4. **Storage and sync.** Credentials persist only in client-owned storage
    (`src/platform/web/preferences-storage.ts`, `src/bootstrap/settings.ts`,
    platform preference adapters) or client memory. Flag sync to the Google
@@ -68,13 +66,13 @@ tokens, live-relay session tokens, and the relay's own private server config.
    server-side credential settings.
 5. **Logs, errors, telemetry.** No credential or credential-bearing URL in
    `console.*`, thrown/displayed error messages, diagnostics overlays (e.g.
-   stream information), analytics, crash reports, relay/companion/access
+   stream information), analytics, crash reports, companion/access
    service logs, or test output. Network errors shown to users must be
    sanitized; URLs must go through `redactUrl` (`src/core/m3u/redact.ts`) or an
    equivalent. Check new `catch` blocks that interpolate `error`, `url` or
    `response.url`.
-6. **Separate service auth.** Provider/API keys are never reused as companion,
-   relay or access tokens, and service tokens never stand in for provider auth.
+6. **Separate service auth.** Provider/API keys are never reused as companion
+   or access tokens, and service tokens never stand in for provider auth.
 7. **Build and deploy tooling.** Personal `.env` defaults reach only Vite for
    personal builds. `ares-*`, Gradle, ADB, Tizen and SSH tooling get only an
    environment allowlist with raw output suppressed. Public artifacts must not

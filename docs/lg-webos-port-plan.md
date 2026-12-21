@@ -38,8 +38,7 @@ targets the installed Chromium engine.
   staged H.264/AAC MP4 playback/stop, and reset/re-pair passed a physical smoke
   check on 2026-10-10; provider-command resolution, subtitles and seek remain
   pending. LG has no TV-side local-file picker.
-  It does not use Samsung AVPlay, and the personal webOS build does not enable
-  the Samsung live subtitle relay. Provider, OpenSubtitles, and TMDb requests
+  It does not use Samsung AVPlay. Provider, OpenSubtitles, and TMDb requests
   use the direct client paths; credentials are not routed through helper
   services.
 - Build, package, install, launch, personal deployment, and generic Tizen/LG
@@ -84,7 +83,7 @@ Saved TV settings take precedence. See [LG configuration](../webos/README.md#con
 | Pairing reset and re-pair | Confirmed on 2026-10-10; fresh code appeared, receiver stayed connected/unpaired, and a new sequence-1 local-play command succeeded after re-pair |
 | Provider playback commands, local subtitles/seek | Pending physical-TV check |
 | General network/standby recovery | Pending physical-TV check |
-| Samsung live subtitle relay and LG TV-side local-file picker | Unsupported |
+| LG TV-side local-file picker | Unsupported |
 
 These results establish a working direct live-TV path, not full playback or
 remote parity with Samsung. Keep advertised capabilities limited to behavior

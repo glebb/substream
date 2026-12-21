@@ -4,7 +4,7 @@ This service owns Google sign-in, the email allowlist, access-link creation
 and revocation, and the private static-file authorizer. It runs as the
 dedicated `substream-access` system user. The player remains a static release
 under `/opt/substream-web`; this service does not proxy provider, catalogue,
-media, relay, or companion traffic.
+media, or companion traffic.
 
 Nginx sends the following HTTPS routes to `127.0.0.1:8792`:
 
@@ -49,20 +49,17 @@ can read it; the database is durable across release switches.
 ## Runtime and service account
 
 Install [substream-access.service](substream-access.service) as
-`/etc/systemd/system/substream-access.service`. It runs the existing Node 24
-binary at `/opt/live-subtitle-relay/node/bin/node` and does not start, stop,
-or depend on the subtitle relay service. The binary is read-only shared
-runtime code. If the host's Node 24 binary lives elsewhere, use a systemd
-drop-in that clears and replaces `ExecStart` with that explicit executable
-path. Do not copy a private Node installation into the release or run this
-unit as the relay's user.
+`/etc/systemd/system/substream-access.service`. It runs a root-owned,
+read-only Node 24.21+ binary at `/opt/substream-node/bin/node`, installed
+separately from releases. If the host's Node 24 binary lives elsewhere, use a
+systemd drop-in that clears and replaces `ExecStart` with that explicit
+executable path. Do not copy a private Node installation into the release.
 
 Provision the dedicated `substream-access` system user and group, private
 config directory and durable data directory before starting the unit. The
 unit's write access is limited to `/var/lib/substream-access`; code under
 `/opt/substream-access/current` and config under `/etc/substream-access` are
-read-only to the process. No VPN unit relationship or relay credential is
-required.
+read-only to the process.
 
 ## Immutable releases and rollback
 

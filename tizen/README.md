@@ -83,7 +83,7 @@ C:\tizen-studio\tools\ide\bin\tizen.bat install -n Substream.wgt -t TV_NAME
 
 Check the output for `install failed`: the CLI can report that and still exit successfully. Substream then appears under **Apps**, from where it can be moved to the home bar. On first start, enter the playlist address or [import settings from a USB drive](#import-settings-from-a-usb-drive).
 
-The release package is a clean build: it contains no playlist, API keys, companion address or relay settings.
+The release package is a clean build: it contains no playlist, API keys or companion address.
 
 ## Signing
 
@@ -113,7 +113,7 @@ npm run package:tizen
 npm run launch:tizen -- TV_IP
 ```
 
-`package:tizen` builds the clean web assets, stamps the `package.json` version into a staged copy of `config.xml`, signs the package with a temporary Tizen CLI signing profile (your own CLI profiles are left untouched) and writes `tizen/packages/Substream.wgt` with `SHA256SUMS`. It then checks that both signatures and the app files are present and that no `.env` file, certificate or old build output was packed. For the clean build, it also checks that no value from `.env` or `.env.live-relay` appears in the package; a match stops the build and names the setting, never its value.
+`package:tizen` builds the clean web assets, stamps the `package.json` version into a staged copy of `config.xml`, signs the package with a temporary Tizen CLI signing profile (your own CLI profiles are left untouched) and writes `tizen/packages/Substream.wgt` with `SHA256SUMS`. It then checks that both signatures and the app files are present and that no `.env` file, certificate or old build output was packed. For the clean build, it also checks that no value from `.env` appears in the package; a match stops the build and names the setting, never its value.
 
 `package:tizen:personal` builds the personal variant with embedded `.env` defaults into the ignored `tizen/personal-packages/`; [personal configuration](../README.md#personal-development) requires the playlist, OpenSubtitles key and a TMDb credential. Keep that package private: its defaults can be read from the file.
 
@@ -170,16 +170,6 @@ The app looks only in the top folder of mounted USB drives, opens the file read-
 The package declares the public `filesystem.read` and `externalstorage` privileges for this. Reading a real drive on a physical TV has not been verified yet.
 
 ## Troubleshooting and validation
-
-### Finnish live subtitle relay
-
-Personal Tizen preparation/build/packaging embeds settings from the gitignored `.env.live-relay`. Finnish channels select the relay automatically for dynamic DVB discovery on the same upstream as video, regardless of `Multi-Sub` naming; no manual TV address, credential or channel mapping is needed. Hosted playback does not need the Mac relay; keep actual process/deployment state in ignored local notes. For explicit local development, `npm run relay:personal` creates local defaults, allowlists Finnish channels plus legacy marked channels and starts the Mac subtitle service; avoid invoking it just to rebuild a hosted package. `dev:personal` starts the separate VOD/local-file companion.
-
-Saved relay settings on the TV override bundled defaults, including an explicit opt-out. Standard/public packages do not enable or embed the personal relay credential. Personal packages remain private. See [local setup and configuration](../docs/live-subtitle-relay.md#automatic-personal-setup) and the [generic hosted operations](../deploy/live-subtitle-relay/OPERATIONS.md).
-
-`Subtitle relay · Timing test` identifies relay playback. `progress=local`, `ack=confirmed`, and a changing `playheadMs` confirm the native playback clock and startup acknowledgement; `clock=unverified` remains until quantitative timing checks. `bufferEvents` counts native buffering starts. Runtime failures try two new relay sessions with `Subtitle relay · Reconnecting…` before `Relay unavailable · Direct playback`; initial setup failures go directly to fallback after teardown. Reconnection pauses are expected. The fallback does not open the extra provider TS audio-language probe.
-
-The user reported a fresh personal TV installation after the architecture refactor on 2026-10-04. A separate hosted relay diagnostic passed; post-refactor physical-TV playback acceptance remains pending. Client changes require a newly built, signed and installed TV package. A server-only change may require restarting the relay, depending on the change. For hosted deployments, consult the [deployment guide](../docs/live-subtitle-relay-deployment.md). Sustained stability and measured subtitle timing remain unverified (`clock=unverified`).
 
 ### General troubleshooting
 

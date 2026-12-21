@@ -27,7 +27,7 @@ export function auditPublicFiles(files) {
     const text = Buffer.isBuffer(contents) ? contents.toString("utf8") : String(contents);
     const checks = [
       [/"(?:playlistUrl|openSubtitlesApiKey|tmdbApiReadAccessToken|tmdbApiKey)"\s*:\s*"[^"\s]/i, "personal build default"],
-      [/(?:companionServerUrl|relayServiceUrl|serviceUrl)\s*[:=]\s*["']https?:\/\/(?:127\.0\.0\.1|localhost|10\.[0-9.]+|192\.168\.[0-9.]+)(?::\d+)?/i, "local service default"],
+      [/(?:companionServerUrl|serviceUrl)\s*[:=]\s*["']https?:\/\/(?:127\.0\.0\.1|localhost|10\.[0-9.]+|192\.168\.[0-9.]+)(?::\d+)?/i, "local service default"],
       [/-----BEGIN (?:OPENSSH|RSA|EC) PRIVATE KEY-----/, "private key material"],
     ];
     for (const [pattern, label] of checks) if (pattern.test(text)) findings.push(`${label} in ${name}`);

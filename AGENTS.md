@@ -47,7 +47,7 @@ Samsung Tizen, LG webOS, Android TV and browser IPTV live TV and VOD player. The
 
 - The current LG target is webOS 25 / Chromium 120; this does not relax the Chromium 47 baseline for shared CSS.
 - Keep `PalmSystem`, webOS detection, platform Back and playback lifecycle code in `src/platform/webos` and bootstrap. Screens use runtime ports.
-- Companion pairing and receiver commands are supported in the LG runtime. LG still has no local-file picker and no Samsung subtitle relay; do not infer those capabilities from the TV interaction profile.
+- Companion pairing and receiver commands are supported in the LG runtime. LG still has no local-file picker; do not infer that capability from the TV interaction profile.
 - Separate clean and private personal artifacts. Follow [LG setup](webos/README.md), [architecture](docs/cross-platform-architecture.md) and [device verification](docs/verification.md) when changing the port.
 
 # Android TV / Mi Box

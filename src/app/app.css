@@ -539,12 +539,6 @@ button:disabled { cursor: default; opacity: .45; }
 .tv-fixed-list-screen .live-row strong { font-size: 20px; }
 .app-header > div:first-child { min-width: 0; }
 .screen-navigation { justify-content: flex-end; }
-.live-relay-settings label > textarea {
-  background: #151d2b; border: 1px solid #273349; border-radius: .55rem;
-  color: #f4f7ff; display: block; font: inherit; margin-top: 9px;
-  max-width: 100%; padding: .85rem 1rem; width: 100%;
-}
-.live-relay-settings label > textarea:focus { box-shadow: 0 0 0 3px #080a10, 0 0 0 7px #ffd54a; outline: 0; }
 
 /* Browse artwork stays a fixed, quiet column so titles line up whether TMDb
  * supplied a poster or the cache deliberately recorded no artwork. */
@@ -769,14 +763,6 @@ button:disabled { cursor: default; opacity: .45; }
 }
 .tv-ui .settings-screen > .settings-section.danger-zone { flex-basis: calc(100% - 16px); width: calc(100% - 16px); }
 .tv-ui .settings-screen > .settings-section.companion-panel { flex-basis: 100%; margin: 0 0 16px; width: 100%; }
-.tv-ui .settings-screen > .settings-section.live-relay-settings { flex-basis: 100%; margin: 0 0 16px; width: 100%; }
-.live-relay-settings > textarea {
-  background: #151d2b; border: 1px solid #273349; border-radius: .55rem; box-sizing: border-box;
-  color: #f4f7ff; display: block; font: inherit; margin: .5rem 0; max-width: 36rem;
-  padding: .85rem 1rem; resize: vertical; width: 100%;
-}
-.live-relay-settings > textarea:focus { box-shadow: 0 0 0 3px #080a10, 0 0 0 7px #ffd54a; outline: 0; }
-.live-relay-settings > label > input[type="checkbox"] { display: inline-block; margin: 0 8px 0 0; }
 .live-country-dialog { background: #111722; border: 1px solid #273349; border-radius: .85rem; box-sizing: border-box; max-width: 72rem; padding: 1.25rem; width: 94vw; }
 .live-country-dialog-header { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: start; -webkit-align-items: flex-start; align-items: flex-start; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; }
 .live-country-dialog-header > div { -webkit-box-flex: 1; -webkit-flex: 1 1 auto; flex: 1 1 auto; margin-right: 16px; min-width: 0; }

@@ -154,7 +154,7 @@ describe("deployment contract", () => {
     expect(unit).toContain("Group=substream-access");
     expect(unit).toContain("/etc/substream-access/config.json");
     expect(unit).toContain("ReadWritePaths=/var/lib/substream-access");
-    expect(unit).toContain("/opt/live-subtitle-relay/node/bin/node");
+    expect(unit).toContain("/opt/substream-node/bin/node");
     expect(unit).not.toMatch(/BindsTo=.*(?:relay|vpn)|Requires=.*(?:relay|vpn)/i);
     expect(operations).toContain("immutable");
     expect(operations).toContain("google-auth-library");
